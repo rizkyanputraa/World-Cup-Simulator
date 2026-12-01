@@ -1,6 +1,5 @@
 import { FormEvent, useState } from 'react';
 import { Eye, EyeOff, Globe2, Lock, Mail, Sparkles, Trophy, User } from 'lucide-react';
-import { signInWithGooglePopup } from '../lib/firebaseAuth';
 
 export interface AuthenticatedUser {
   id: string;
@@ -27,6 +26,7 @@ export function AuthView({ onAuthenticated, onFirebaseAuthenticated }: AuthViewP
     setError(null);
     setGoogleSubmitting(true);
     try {
+      const { signInWithGooglePopup } = await import('../lib/firebaseAuth');
       const fbUser = await signInWithGooglePopup();
       if (!fbUser.email || !fbUser.emailVerified) {
         setError('Akun Google harus memiliki alamat email terverifikasi.');

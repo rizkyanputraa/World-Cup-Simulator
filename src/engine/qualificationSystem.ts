@@ -616,30 +616,55 @@ export function createInitialTournamentState(rng: () => number = Math.random): {
   return { state, initialSnapshots };
 }
 
+function cloneStateForMutation(prevState: TournamentState): TournamentState {
+  return {
+    currentDay: prevState.currentDay,
+    hasStarted: prevState.hasStarted,
+    dayMatchesCompleted: prevState.dayMatchesCompleted,
+    phase: prevState.phase,
+    teams: structuredClone(prevState.teams),
+    players: { ...prevState.players },
+    confederations: structuredClone(prevState.confederations),
+    interPlayoff: structuredClone(prevState.interPlayoff),
+    matches: [...prevState.matches],
+    pendingQualDraws: structuredClone(prevState.pendingQualDraws),
+    worldCupGroups: structuredClone(prevState.worldCupGroups),
+    worldCupDraw: prevState.worldCupDraw ? structuredClone(prevState.worldCupDraw) : null,
+    championTeamId: prevState.championTeamId,
+    runnerUpTeamId: prevState.runnerUpTeamId,
+    thirdPlaceTeamId: prevState.thirdPlaceTeamId,
+  };
+}
+
 /**
  * Simulates all unplayed matches scheduled for `currentDay` (or a specific matchId).
  * IMPORTANT: Official FIFA ranking points are NOT modified here — only `pendingPointsDelta` accumulates!
  */
 export function simulateMatchesForCurrentDay(
   prevState: TournamentState,
-  options?: { matchId?: string; rng?: SimulationRng }
+  options?: { matchId?: string; rng?: SimulationRng; mutateInPlace?: boolean }
 ): {
   nextState: TournamentState;
   simulatedMatches: Match[];
   newNotifications: NotificationItem[];
 } {
-  const state: TournamentState = structuredClone(prevState);
+  const state: TournamentState = options?.mutateInPlace ? prevState : cloneStateForMutation(prevState);
   state.hasStarted = true;
   const rngNext = options?.rng?.next ?? Math.random;
 
-  const targetMatches = state.matches.filter(
-    (m) => !m.played && m.simDay === state.currentDay && (!options?.matchId || m.id === options.matchId)
-  );
+  const targetIndices: number[] = [];
+  for (let i = 0; i < state.matches.length; i++) {
+    const m = state.matches[i];
+    if (!m.played && m.simDay === state.currentDay && (!options?.matchId || m.id === options.matchId)) {
+      targetIndices.push(i);
+    }
+  }
 
   const simulatedMatches: Match[] = [];
   const newNotifications: NotificationItem[] = [];
 
-  for (const match of targetMatches) {
+  for (const idx of targetIndices) {
+    const match = state.matches[idx];
     const homeTeam = state.teams[match.homeTeamId];
     const awayTeam = state.teams[match.awayTeamId];
     if (!homeTeam || !awayTeam) continue;
@@ -664,10 +689,7 @@ export function simulateMatchesForCurrentDay(
       rng: options?.rng,
     });
 
-    const idx = state.matches.findIndex((m) => m.id === match.id);
-    if (idx >= 0) {
-      state.matches[idx] = outcome.updatedMatch;
-    }
+    state.matches[idx] = outcome.updatedMatch;
     simulatedMatches.push(outcome.updatedMatch);
 
     // Accumulate pending FIFA ranking delta (locked until day changes!)
@@ -1904,13 +1926,14 @@ function advanceInterPlayoffOrWorldCup(
  */
 export function advanceSimulationDay(
   prevState: TournamentState,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  mutateInPlace = false
 ): {
   nextState: TournamentState;
   snapshots: RankingSnapshot[];
   newNotifications: NotificationItem[];
 } {
-  const state: TournamentState = structuredClone(prevState);
+  const state: TournamentState = mutateInPlace ? prevState : cloneStateForMutation(prevState);
   const completedDay = state.currentDay;
   const completedWeek = getWeekIndex(completedDay);
   const newNotifications: NotificationItem[] = [];
@@ -2011,7 +2034,7 @@ export function startRound1VisualRedraw(
   confederation: Confederation,
   rng: () => number = Math.random
 ): TournamentState {
-  const state: TournamentState = structuredClone(prevState);
+  const state: TournamentState = cloneStateForMutation(prevState);
   const cs = state.confederations[confederation];
   if (!cs || cs.currentRound !== 1 || cs.completed) return state;
 
@@ -2146,12 +2169,13 @@ export function startRound1VisualRedraw(
 export function executeQualificationDrawStep(
   prevState: TournamentState,
   drawId: string,
-  completeAll = false
+  completeAll = false,
+  mutateInPlace = false
 ): {
   nextState: TournamentState;
   newNotifications: NotificationItem[];
 } {
-  const state: TournamentState = structuredClone(prevState);
+  const state: TournamentState = mutateInPlace ? prevState : cloneStateForMutation(prevState);
   const drawIdx = state.pendingQualDraws.findIndex((d) => d.id === drawId);
   if (drawIdx < 0) return { nextState: state, newNotifications: [] };
 
@@ -2320,19 +2344,97 @@ export function executeQualificationDrawStep(
 /**
  * Completes all currently queued qualification draws in sequence.
  */
-export function executeAllQualificationDraws(prevState: TournamentState): {
+export function executeAllQualificationDraws(
+  prevState: TournamentState,
+  mutateInPlace = false
+): {
   nextState: TournamentState;
   newNotifications: NotificationItem[];
 } {
-  let working = structuredClone(prevState);
+  let working = mutateInPlace ? prevState : cloneStateForMutation(prevState);
   const allNotifs: NotificationItem[] = [];
   while (working.pendingQualDraws.length > 0) {
     const nextDraw = working.pendingQualDraws[0];
-    const res = executeQualificationDrawStep(working, nextDraw.id, true);
+    const res = executeQualificationDrawStep(working, nextDraw.id, true, true);
     working = res.nextState;
     allNotifs.push(...res.newNotifications);
   }
   return { nextState: working, newNotifications: allNotifs };
+}
+
+/**
+ * Fast-forwards multiple simulation days in a single state clone to avoid repeated deep-copy overhead.
+ */
+export function fastForwardSimulation(
+  prevState: TournamentState,
+  options?: {
+    mode?: 'TO_WORLD_CUP_DRAW' | 'TO_FINAL' | 'DAYS';
+    days?: number;
+    rng?: SimulationRng;
+  }
+): {
+  nextState: TournamentState;
+  simulatedMatches: Match[];
+  snapshots: RankingSnapshot[];
+  newNotifications: NotificationItem[];
+  daysSimulated: number;
+} {
+  const mode = options?.mode ?? 'DAYS';
+  const days = options?.days ?? 5;
+  const rng = options?.rng;
+  const rngFn = rng?.next ?? Math.random;
+  let working = cloneStateForMutation(prevState);
+  const allMatches: Match[] = [];
+  const allSnapshots: RankingSnapshot[] = [];
+  const allNotifs: NotificationItem[] = [];
+  let steps = 0;
+  const maxSteps = mode === 'DAYS' ? Math.min(30, Math.max(1, days)) : 240;
+
+  while (steps < maxSteps) {
+    if (mode === 'TO_WORLD_CUP_DRAW' && working.phase !== 'QUALIFICATION') break;
+    if (mode === 'TO_FINAL' && working.phase === 'COMPLETED') break;
+    if (
+      working.phase === 'WC_DRAW_READY' ||
+      working.phase === 'WC_DRAW_IN_PROGRESS' ||
+      working.phase === 'COMPLETED'
+    ) {
+      break;
+    }
+
+    if (working.pendingQualDraws.length > 0) {
+      const drawRes = executeAllQualificationDraws(working, true);
+      working = drawRes.nextState;
+      allNotifs.push(...drawRes.newNotifications);
+    }
+
+    const simRes = simulateMatchesForCurrentDay(working, { rng, mutateInPlace: true });
+    working = simRes.nextState;
+    allMatches.push(...simRes.simulatedMatches);
+
+    const advRes = advanceSimulationDay(working, rngFn, true);
+    working = advRes.nextState;
+    allSnapshots.push(...advRes.snapshots);
+
+    if (working.pendingQualDraws.length > 0) {
+      const drawRes = executeAllQualificationDraws(working, true);
+      working = drawRes.nextState;
+      allNotifs.push(...drawRes.newNotifications);
+    }
+
+    allNotifs.push(
+      ...advRes.newNotifications,
+      ...simRes.newNotifications.filter((n) => n.category === 'CHAMPION' || n.title.includes('Indonesia'))
+    );
+    steps++;
+  }
+
+  return {
+    nextState: working,
+    simulatedMatches: allMatches,
+    snapshots: allSnapshots,
+    newNotifications: allNotifs,
+    daysSimulated: steps,
+  };
 }
 
 /**
@@ -2346,7 +2448,7 @@ export function executeWorldCupDrawStep(
   nextState: TournamentState;
   newNotifications: NotificationItem[];
 } {
-  const state: TournamentState = structuredClone(prevState);
+  const state: TournamentState = cloneStateForMutation(prevState);
   if (
     !state.worldCupDraw ||
     (state.phase !== 'WC_DRAW_READY' && state.phase !== 'WC_DRAW_IN_PROGRESS') ||

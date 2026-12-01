@@ -11,7 +11,7 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
-import type { AuthenticatedUser } from './components/AuthView';
+import { AuthView, type AuthenticatedUser } from './components/AuthView';
 import { formatIndonesianDate, getWeekIndex } from './engine/calendar';
 import type {
   Confederation,
@@ -20,18 +20,8 @@ import type {
   RankingSnapshot,
   TournamentState,
 } from './engine/types';
-import { firebaseSignOut, subscribeFirebaseAuth } from './lib/firebaseAuth';
-import {
-  ensureFirestoreSnapshotsLoaded,
-  loadOrCreateFirestoreTournament,
-  markFirestoreNotificationsRead,
-  saveFirestoreTournamentChanges,
-  type FirestoreTournamentSession,
-} from './lib/firestoreTournamentStore';
+import type { FirestoreTournamentSession } from './lib/firestoreTournamentStore';
 
-const AuthView = lazy(() =>
-  import('./components/AuthView').then((m) => ({ default: m.AuthView }))
-);
 const DashboardView = lazy(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
 );
@@ -63,6 +53,22 @@ function loadQualificationEngine() {
     enginePromise = import('./engine/qualificationSystem');
   }
   return enginePromise;
+}
+
+let firebaseAuthPromise: Promise<typeof import('./lib/firebaseAuth')> | null = null;
+function loadFirebaseAuth() {
+  if (!firebaseAuthPromise) {
+    firebaseAuthPromise = import('./lib/firebaseAuth');
+  }
+  return firebaseAuthPromise;
+}
+
+let firestoreStorePromise: Promise<typeof import('./lib/firestoreTournamentStore')> | null = null;
+function loadFirestoreStore() {
+  if (!firestoreStorePromise) {
+    firestoreStorePromise = import('./lib/firestoreTournamentStore');
+  }
+  return firestoreStorePromise;
 }
 
 type ActiveTab = 'DASHBOARD' | 'CALENDAR' | 'QUALIFICATION' | 'DRAW' | 'WORLDCUP' | 'RANKINGS';
@@ -186,10 +192,11 @@ export default function App() {
     setAuthToken(null);
     setAuthUser(user);
 
-    // Warm engine module in parallel with Firestore load
+    // Warm engine & store modules in parallel
     void loadQualificationEngine();
 
     try {
+      const { loadOrCreateFirestoreTournament } = await loadFirestoreStore();
       const session = await loadOrCreateFirestoreTournament({
         uid: user.id,
         name: user.name,
@@ -210,7 +217,26 @@ export default function App() {
         )
           .then((freshSession) => {
             if (mutationVersionRef.current !== loadVersion) return;
-            setFirebaseSession(freshSession);
+            setFirebaseSession((prev) => {
+              if (
+                prev &&
+                prev.uid === freshSession.uid &&
+                prev.snapshotsLoaded &&
+                prev.rankingChunkCount === freshSession.rankingChunkCount
+              ) {
+                return {
+                  ...freshSession,
+                  snapshots: prev.snapshots,
+                  snapshotsLoaded: true,
+                  dbStats: {
+                    ...freshSession.dbStats,
+                    totalRankingSnapshots:
+                      prev.snapshots.length || freshSession.dbStats.totalRankingSnapshots,
+                  },
+                };
+              }
+              return freshSession;
+            });
             setState(freshSession.state);
             setNotifications(freshSession.notifications);
             setDbStats(freshSession.dbStats);
@@ -231,43 +257,55 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const unsubscribe = subscribeFirebaseAuth((fbUser) => {
-      if (!active) return;
-      if (fbUser && fbUser.email && fbUser.emailVerified) {
-        void activateFirebaseUser({
-          id: fbUser.uid,
-          name: fbUser.displayName || fbUser.email.split('@')[0],
-          email: fbUser.email,
-        });
-        return;
-      }
+    if (initialAuth.authMode === 'LOCAL') return;
 
-      try {
-        window.localStorage.removeItem(FIREBASE_AUTH_HINT_KEY);
-        const savedToken = window.localStorage.getItem(LOCAL_TOKEN_KEY);
-        const savedUserRaw = window.localStorage.getItem(LOCAL_USER_KEY);
-        if (savedToken && savedUserRaw) {
-          const parsedUser = JSON.parse(savedUserRaw) as AuthenticatedUser;
-          if (parsedUser?.id && parsedUser?.email) {
-            setAuthMode('LOCAL');
-            setAuthToken(savedToken);
-            setAuthUser(parsedUser);
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+
+    const initFirebaseListener = () => {
+      if (initialAuth.authMode === 'LOADING') {
+        void loadFirestoreStore();
+        void loadQualificationEngine();
+      }
+      void loadFirebaseAuth().then(({ subscribeFirebaseAuth }) => {
+        if (!active) return;
+        unsubscribe = subscribeFirebaseAuth((fbUser) => {
+          if (!active) return;
+          if (fbUser && fbUser.email && fbUser.emailVerified) {
+            void activateFirebaseUser({
+              id: fbUser.uid,
+              name: fbUser.displayName || fbUser.email.split('@')[0],
+              email: fbUser.email,
+            });
             return;
           }
-        }
-      } catch {
-        // Ignore storage errors
-      }
 
-      setAuthMode('NONE');
-    });
+          try {
+            window.localStorage.removeItem(FIREBASE_AUTH_HINT_KEY);
+          } catch {
+            // Ignore storage errors
+          }
 
+          setAuthMode((prev) => (prev === 'LOCAL' ? prev : 'NONE'));
+        });
+      });
+    };
+
+    if (initialAuth.authMode === 'LOADING') {
+      initFirebaseListener();
+      return () => {
+        active = false;
+        unsubscribe?.();
+      };
+    }
+
+    const timer = window.setTimeout(initFirebaseListener, 250);
     return () => {
       active = false;
-      unsubscribe();
+      window.clearTimeout(timer);
+      unsubscribe?.();
     };
-  }, [activateFirebaseUser]);
+  }, [activateFirebaseUser, initialAuth.authMode]);
 
   useEffect(() => {
     if (authMode !== 'LOCAL' || !authToken) return;
@@ -281,7 +319,8 @@ export default function App() {
     const loadVersion = mutationVersionRef.current;
 
     const triggerLoad = () => {
-      void ensureFirestoreSnapshotsLoaded(firebaseSession)
+      void loadFirestoreStore()
+        .then(({ ensureFirestoreSnapshotsLoaded }) => ensureFirestoreSnapshotsLoaded(firebaseSession))
         .then((loaded) => {
           if (cancelled || mutationVersionRef.current !== loadVersion) return;
           setFirebaseSession((prev) =>
@@ -305,7 +344,7 @@ export default function App() {
       };
     }
 
-    const timer = window.setTimeout(triggerLoad, 350);
+    const timer = window.setTimeout(triggerLoad, 1500);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -350,6 +389,9 @@ export default function App() {
     setBusy(true);
     setErrorMsg(null);
     try {
+      const { markFirestoreNotificationsRead, saveFirestoreTournamentChanges } =
+        await loadFirestoreStore();
+
       if (actionType === 'NOTIFICATIONS_READ') {
         const optimisticNotifs = prevSession.notifications.map((n) => ({ ...n, read: true }));
         setNotifications(optimisticNotifs);
@@ -365,6 +407,7 @@ export default function App() {
         executeAllQualificationDraws,
         executeQualificationDrawStep,
         executeWorldCupDrawStep,
+        fastForwardSimulation,
         simulateMatchesForCurrentDay,
         startRound1VisualRedraw,
       } = await loadQualificationEngine();
@@ -397,56 +440,13 @@ export default function App() {
         addedSnapshots = advRes.snapshots;
         newNotifications = [...advRes.newNotifications, ...simNotifs];
       } else if (actionType === 'FAST_FORWARD') {
-        const mode = payload?.mode ?? 'DAYS';
-        const days = payload?.days ?? 5;
-        let working = prevSession.state;
-        const allSnapshots: RankingSnapshot[] = [];
-        const allNotifs: NotificationItem[] = [];
-        let steps = 0;
-        const maxSteps = mode === 'DAYS' ? Math.min(30, Math.max(1, days)) : 240;
-
-        while (steps < maxSteps) {
-          if (mode === 'TO_WORLD_CUP_DRAW' && working.phase !== 'QUALIFICATION') break;
-          if (mode === 'TO_FINAL' && working.phase === 'COMPLETED') break;
-          if (
-            working.phase === 'WC_DRAW_READY' ||
-            working.phase === 'WC_DRAW_IN_PROGRESS' ||
-            working.phase === 'COMPLETED'
-          ) {
-            break;
-          }
-
-          while (working.pendingQualDraws.length > 0) {
-            const nextDraw = working.pendingQualDraws[0];
-            const drawRes = executeQualificationDrawStep(working, nextDraw.id, true);
-            working = drawRes.nextState;
-            allNotifs.push(...drawRes.newNotifications);
-          }
-
-          const simRes = simulateMatchesForCurrentDay(working);
-          working = simRes.nextState;
-
-          const advRes = advanceSimulationDay(working);
-          working = advRes.nextState;
-          allSnapshots.push(...advRes.snapshots);
-
-          while (working.pendingQualDraws.length > 0) {
-            const nextDraw = working.pendingQualDraws[0];
-            const drawRes = executeQualificationDrawStep(working, nextDraw.id, true);
-            working = drawRes.nextState;
-            allNotifs.push(...drawRes.newNotifications);
-          }
-
-          allNotifs.push(
-            ...advRes.newNotifications,
-            ...simRes.newNotifications.filter((n) => n.category === 'CHAMPION' || n.title.includes('Indonesia'))
-          );
-          steps++;
-        }
-
-        nextState = working;
-        addedSnapshots = allSnapshots;
-        newNotifications = allNotifs.slice(0, 40);
+        const res = fastForwardSimulation(prevSession.state, {
+          mode: payload?.mode ?? 'DAYS',
+          days: payload?.days ?? 5,
+        });
+        nextState = res.nextState;
+        addedSnapshots = res.snapshots;
+        newNotifications = res.newNotifications.slice(0, 40);
       } else if (actionType === 'QUAL_DRAW_START_ROUND1') {
         nextState = payload?.confederation
           ? startRound1VisualRedraw(prevSession.state, payload.confederation)
@@ -580,7 +580,10 @@ export default function App() {
         // Ignore network errors during logout cleanup
       }
     }
-    await firebaseSignOut().catch(() => {});
+    if (authMode === 'FIREBASE') {
+      const { firebaseSignOut } = await loadFirebaseAuth();
+      await firebaseSignOut().catch(() => {});
+    }
     handleSessionExpired();
   };
 
@@ -625,34 +628,26 @@ export default function App() {
 
   if (authMode === 'NONE' || !authUser) {
     return (
-      <Suspense
-        fallback={
-          <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300">
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent" />
-          </div>
-        }
-      >
-        <AuthView
-          onAuthenticated={(token, user) => {
-            setErrorMsg(null);
-            setActiveTab('DASHBOARD');
-            try {
-              window.localStorage.setItem(LOCAL_TOKEN_KEY, token);
-              window.localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(user));
-            } catch {
-              // Ignore storage errors
-            }
-            setFirebaseSession(null);
-            setAuthMode('LOCAL');
-            setAuthToken(token);
-            setAuthUser(user);
-          }}
-          onFirebaseAuthenticated={(user) => {
-            setActiveTab('DASHBOARD');
-            void activateFirebaseUser(user);
-          }}
-        />
-      </Suspense>
+      <AuthView
+        onAuthenticated={(token, user) => {
+          setErrorMsg(null);
+          setActiveTab('DASHBOARD');
+          try {
+            window.localStorage.setItem(LOCAL_TOKEN_KEY, token);
+            window.localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(user));
+          } catch {
+            // Ignore storage errors
+          }
+          setFirebaseSession(null);
+          setAuthMode('LOCAL');
+          setAuthToken(token);
+          setAuthUser(user);
+        }}
+        onFirebaseAuthenticated={(user) => {
+          setActiveTab('DASHBOARD');
+          void activateFirebaseUser(user);
+        }}
+      />
     );
   }
 

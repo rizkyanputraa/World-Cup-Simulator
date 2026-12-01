@@ -12,6 +12,7 @@ import {
   executeAllQualificationDraws,
   executeQualificationDrawStep,
   executeWorldCupDrawStep,
+  fastForwardSimulation,
   simulateMatchesForCurrentDay,
   startRound1VisualRedraw,
 } from './src/engine/qualificationSystem.ts';
@@ -585,48 +586,14 @@ async function startServer() {
       mode?: 'TO_WORLD_CUP_DRAW' | 'TO_FINAL' | 'DAYS';
       days?: number;
     };
-    let working = loadOrCreateState(userId);
-    const allMatches: Match[] = [];
-    const allSnapshots: RankingSnapshot[] = [];
-    const allNotifs: NotificationItem[] = [];
-    let steps = 0;
-    const maxSteps = mode === 'DAYS' ? Math.min(30, Math.max(1, days)) : 240;
-
-    while (steps < maxSteps) {
-      if (mode === 'TO_WORLD_CUP_DRAW' && working.phase !== 'QUALIFICATION') break;
-      if (mode === 'TO_FINAL' && working.phase === 'COMPLETED') break;
-      if (working.phase === 'WC_DRAW_READY' || working.phase === 'WC_DRAW_IN_PROGRESS' || working.phase === 'COMPLETED') {
-        break;
-      }
-
-      while (working.pendingQualDraws.length > 0) {
-        const nextDraw = working.pendingQualDraws[0];
-        const drawRes = executeQualificationDrawStep(working, nextDraw.id, true);
-        working = drawRes.nextState;
-        allNotifs.push(...drawRes.newNotifications);
-      }
-
-      const simRes = simulateMatchesForCurrentDay(working);
-      working = simRes.nextState;
-      allMatches.push(...simRes.simulatedMatches);
-
-      const advRes = advanceSimulationDay(working);
-      working = advRes.nextState;
-      allSnapshots.push(...advRes.snapshots);
-
-      while (working.pendingQualDraws.length > 0) {
-        const nextDraw = working.pendingQualDraws[0];
-        const drawRes = executeQualificationDrawStep(working, nextDraw.id, true);
-        working = drawRes.nextState;
-        allNotifs.push(...drawRes.newNotifications);
-      }
-
-      allNotifs.push(
-        ...advRes.newNotifications,
-        ...simRes.newNotifications.filter((n) => n.category === 'CHAMPION' || n.title.includes('Indonesia'))
-      );
-      steps++;
-    }
+    const current = loadOrCreateState(userId);
+    const {
+      nextState: working,
+      simulatedMatches: allMatches,
+      snapshots: allSnapshots,
+      newNotifications: allNotifs,
+      daysSimulated: steps,
+    } = fastForwardSimulation(current, { mode, days });
 
     persistChanges(userId, working, allMatches, allSnapshots, allNotifs.slice(0, 40));
     const notifications = getRecentNotifications(userId);

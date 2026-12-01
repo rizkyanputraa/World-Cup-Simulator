@@ -117,6 +117,15 @@ export function chunkArray<T>(items: T[], chunkSize: number): T[][] {
   return chunks;
 }
 
+function chunkElementsEqual<T>(a: T[], b: T[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export function diffChunks<T>(
   prevItems: T[] | null,
   nextItems: T[],
@@ -135,7 +144,8 @@ export function diffChunks<T>(
     if (
       !prevItems ||
       i >= prevChunks.length ||
-      JSON.stringify(prevChunks[i]) !== JSON.stringify(nextChunks[i])
+      (!chunkElementsEqual(prevChunks[i], nextChunks[i]) &&
+        JSON.stringify(prevChunks[i]) !== JSON.stringify(nextChunks[i]))
     ) {
       dirtyIndices.push(i);
     }
