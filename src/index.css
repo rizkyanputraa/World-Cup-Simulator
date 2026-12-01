@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes potSwirlSlow {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(4px, -5px, 0) rotate(4deg);
+  }
+  50% {
+    transform: translate3d(-3px, -8px, 0) rotate(-3deg);
+  }
+  75% {
+    transform: translate3d(-5px, -2px, 0) rotate(3deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+}
+
+@keyframes potSwirlFast {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  25% {
+    transform: translate3d(9px, -11px, 0) rotate(12deg) scale(1.03);
+  }
+  50% {
+    transform: translate3d(-8px, -14px, 0) rotate(-10deg) scale(0.98);
+  }
+  75% {
+    transform: translate3d(7px, -4px, 0) rotate(8deg) scale(1.02);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+}
+
+.animate-ball-idle {
+  animation: potSwirlSlow 4.2s ease-in-out infinite;
+}
+
+.animate-ball-stir {
+  animation: potSwirlFast 0.65s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ball-idle,
+  .animate-ball-stir {
+    animation: none;
+  }
+}

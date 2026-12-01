@@ -1,0 +1,242 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile tied to a verified Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name of the tournament manager."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified user email address."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": ["uid", "name", "email", "createdAt", "updatedAt"]
+    },
+    "TournamentStateDoc": {
+      "title": "TournamentStateDoc",
+      "description": "Core FIFA World Cup 2026 tournament simulation state for an authenticated user (teams, confederations, draws, World Cup groups, and player stat deltas).",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "currentDay": {
+          "type": "integer"
+        },
+        "hasStarted": {
+          "type": "boolean"
+        },
+        "dayMatchesCompleted": {
+          "type": "boolean"
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "QUALIFICATION",
+            "WC_DRAW_READY",
+            "WC_DRAW_IN_PROGRESS",
+            "WC_GROUP_STAGE",
+            "WC_KNOCKOUT",
+            "COMPLETED"
+          ]
+        },
+        "teams": {
+          "type": "object"
+        },
+        "confederations": {
+          "type": "object"
+        },
+        "interPlayoff": {
+          "type": "object"
+        },
+        "pendingQualDraws": {
+          "type": "array"
+        },
+        "worldCupGroups": {
+          "type": "array"
+        },
+        "worldCupDraw": {
+          "type": "object"
+        },
+        "championTeamId": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "runnerUpTeamId": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "thirdPlaceTeamId": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "playerDeltas": {
+          "type": "object"
+        },
+        "matchChunkCount": {
+          "type": "integer"
+        },
+        "rankingChunkCount": {
+          "type": "integer"
+        },
+        "totalStoredMatches": {
+          "type": "integer"
+        },
+        "totalRankingSnapshots": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "currentDay",
+        "hasStarted",
+        "dayMatchesCompleted",
+        "phase",
+        "teams",
+        "confederations",
+        "interPlayoff",
+        "pendingQualDraws",
+        "worldCupGroups",
+        "worldCupDraw",
+        "championTeamId",
+        "runnerUpTeamId",
+        "thirdPlaceTeamId",
+        "playerDeltas",
+        "matchChunkCount",
+        "rankingChunkCount",
+        "totalStoredMatches",
+        "totalRankingSnapshots",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MatchChunk": {
+      "title": "MatchChunk",
+      "description": "Chunked array of up to 60 Match documents (including events and player stats) to stay well within Firestore's 1 MiB document size limit.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "matches": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "chunkIndex", "matches", "updatedAt"]
+    },
+    "RankingChunk": {
+      "title": "RankingChunk",
+      "description": "Chunked weekly FIFA ranking snapshots (up to 3150 entries per chunk) for historical chart tracking.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "snapshots": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "chunkIndex", "snapshots", "updatedAt"]
+    },
+    "NotificationCollectionDoc": {
+      "title": "NotificationCollectionDoc",
+      "description": "Recent tournament notifications (up to 60 items) for the user.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "items": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "items", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private profile document per verified user."
+    },
+    "/users/{userId}/tournaments/{tournamentId}": {
+      "schema": { "$ref": "#/entities/TournamentStateDoc" },
+      "description": "Core tournament simulation state document per user."
+    },
+    "/users/{userId}/matchChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MatchChunk" },
+      "description": "Chunked fixture and match result archives per user."
+    },
+    "/users/{userId}/rankingChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/RankingChunk" },
+      "description": "Chunked weekly FIFA ranking snapshot history per user."
+    },
+    "/users/{userId}/notifications/{notifDocId}": {
+      "schema": { "$ref": "#/entities/NotificationCollectionDoc" },
+      "description": "Recent simulation notifications per user."
+    }
+  }
+}
