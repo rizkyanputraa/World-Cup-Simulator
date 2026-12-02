@@ -1,9 +1,80 @@
 import { createInitialTeamsAndPlayers } from '../engine/teamsData.ts';
-import type { Match, Player, RankingSnapshot } from '../engine/types.ts';
+import type { Match, Player, RankingSnapshot, TournamentPhase, TournamentState } from '../engine/types.ts';
 
 export const MATCH_CHUNK_SIZE = 60;
 export const RANKING_CHUNK_SIZE = 2100;
 export const MAX_NOTIFICATIONS = 60;
+export const MAX_TOURNAMENT_SLOTS = 6;
+export const DEFAULT_SLOT_ID = 'main';
+export const DEFAULT_SLOT_NAME = 'Karier Utama';
+
+export interface TournamentSlotSummary {
+  slotId: string;
+  slotName: string;
+  phase: TournamentPhase;
+  currentDay: number;
+  hasStarted: boolean;
+  qualifiedCount: number;
+  totalPlayedMatches: number;
+  championTeamId: string | null;
+  championName: string | null;
+  championFlag: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export function sanitizeSlotName(rawName: string): string {
+  return rawName.replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+export function isValidSlotId(slotId: string): boolean {
+  return typeof slotId === 'string' && slotId.length >= 1 && slotId.length <= 64 && /^[a-zA-Z0-9_\-]+$/.test(slotId);
+}
+
+export function buildNewSlotId(existingIds: string[], slotName: string): string {
+  const existing = new Set(existingIds);
+  const slug = sanitizeSlotName(slotName)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 24);
+  const base = slug ? `slot_${slug}` : 'slot_sim';
+  if (!existing.has(base)) return base;
+  for (let i = 2; i <= 999; i++) {
+    const candidate = `${base}_${i}`.slice(0, 64);
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `slot_${Date.now()}`;
+}
+
+export function buildTournamentSlotSummary(params: {
+  slotId: string;
+  slotName?: string | null;
+  state: TournamentState;
+  createdAt?: string;
+  updatedAt?: string;
+}): TournamentSlotSummary {
+  const { slotId, slotName, state, createdAt, updatedAt } = params;
+  const champion = state.championTeamId ? state.teams[state.championTeamId] : null;
+  const qualifiedCount = Object.values(state.teams).filter((t) => t.qualifiedForWorldCup).length;
+  const totalPlayedMatches = state.matches.filter((m) => m.played).length;
+  const nowIso = new Date().toISOString();
+
+  return {
+    slotId,
+    slotName: sanitizeSlotName(slotName || '') || (slotId === DEFAULT_SLOT_ID ? DEFAULT_SLOT_NAME : slotId),
+    phase: state.phase,
+    currentDay: state.currentDay,
+    hasStarted: state.hasStarted,
+    qualifiedCount,
+    totalPlayedMatches,
+    championTeamId: state.championTeamId ?? null,
+    championName: champion?.name ?? null,
+    championFlag: champion?.flag ?? null,
+    createdAt: createdAt || nowIso,
+    updatedAt: updatedAt || nowIso,
+  };
+}
 
 export interface PlayerStatDelta {
   g: number;

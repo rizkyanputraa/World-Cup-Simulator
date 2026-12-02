@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Globe2, Lock, Mail, Sparkles, Trophy, User } from 'lucide-react';
 
 export interface AuthenticatedUser {
@@ -21,13 +21,25 @@ export function AuthView({ onAuthenticated, onFirebaseAuthenticated }: AuthViewP
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const firebaseAuthRef = useRef<typeof import('../lib/firebaseAuth') | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void import('../lib/firebaseAuth').then((mod) => {
+      if (active) firebaseAuthRef.current = mod;
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleGoogleSignIn = async () => {
     setError(null);
     setGoogleSubmitting(true);
     try {
-      const { signInWithGooglePopup } = await import('../lib/firebaseAuth');
-      const fbUser = await signInWithGooglePopup();
+      const mod = firebaseAuthRef.current ?? (await import('../lib/firebaseAuth'));
+      firebaseAuthRef.current = mod;
+      const fbUser = await mod.signInWithGooglePopup();
       if (!fbUser.email || !fbUser.emailVerified) {
         setError('Akun Google harus memiliki alamat email terverifikasi.');
         return;
@@ -43,8 +55,18 @@ export function AuthView({ onAuthenticated, onFirebaseAuthenticated }: AuthViewP
         setError('Jendela masuk Google ditutup sebelum selesai.');
       } else if (code === 'auth/popup-blocked') {
         setError('Popup Google diblokir oleh browser. Izinkan popup atau gunakan masuk email di bawah.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setError(
+          'Domain aplikasi ini belum terdaftar di Firebase Authentication (auth/unauthorized-domain). Silakan perbarui setup Firebase.'
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setError('Login Google belum diaktifkan pada proyek Firebase Authentication ini.');
       } else {
-        setError('Gagal masuk menggunakan akun Gmail / Google. Silakan coba lagi.');
+        setError(
+          code
+            ? `Gagal masuk menggunakan akun Gmail / Google (${code}). Silakan coba lagi.`
+            : 'Gagal masuk menggunakan akun Gmail / Google. Silakan coba lagi.'
+        );
       }
     } finally {
       setGoogleSubmitting(false);

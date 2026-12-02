@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Info, MapPin, Play, Sparkles } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Info, MapPin, Play, Sparkles, Star, Trophy } from 'lucide-react';
+import { computeTournamentAwards } from '../engine/awards';
 import { formatIndonesianDate } from '../engine/calendar';
 import {
   getMatchVenueDisplay,
@@ -8,6 +9,7 @@ import {
 } from '../engine/qualificationRules';
 import { sortStandings } from '../engine/qualificationSystem';
 import { GroupStandingRow, Match, TournamentState } from '../engine/types';
+import { AwardsLeaderboardSection } from './AwardsLeaderboardSection';
 import { MatchContextBadge } from './MatchContextBadge';
 import { ConfederationEmblem } from './VisualPrimitives';
 
@@ -26,7 +28,7 @@ export function WorldCupTournamentView({
   onSelectMatch,
   onGoToDraw,
 }: WorldCupTournamentViewProps) {
-  const [tab, setTab] = useState<'GROUPS' | 'THIRDS' | 'BRACKET' | 'SCHEDULE'>('GROUPS');
+  const [tab, setTab] = useState<'GROUPS' | 'THIRDS' | 'BRACKET' | 'AWARDS' | 'SCHEDULE'>('GROUPS');
   const [selectedMatchDay, setSelectedMatchDay] = useState<number | null>(null);
 
   const wcMatches = useMemo(
@@ -75,6 +77,7 @@ export function WorldCupTournamentView({
 
   const qualifiedCount = Object.values(state.teams).filter((t) => t.qualifiedForWorldCup).length;
   const finalsRule = getQualificationRoundRule('FIFA', 1);
+  const wcAwards = useMemo(() => computeTournamentAwards(state, 'WORLD_CUP'), [state]);
 
   if (
     state.worldCupGroups.length === 0 ||
@@ -215,6 +218,47 @@ export function WorldCupTournamentView({
                   </div>
                 )}
               </div>
+
+              {(wcAwards.goldenBoot || wcAwards.topAssist || wcAwards.bestPlayer) && (
+                <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-slate-800 pt-4 sm:grid-cols-3">
+                  {wcAwards.goldenBoot && (
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs">
+                      <p className="flex items-center gap-1 text-[10px] font-semibold text-amber-400">
+                        <Trophy className="h-3 w-3" />
+                        <span>Sepatu Emas</span>
+                      </p>
+                      <p className="mt-0.5 truncate font-semibold text-white">{wcAwards.goldenBoot.playerName}</p>
+                      <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {wcAwards.goldenBoot.teamFlag} {wcAwards.goldenBoot.teamId} · {wcAwards.goldenBoot.goals} Gol
+                      </p>
+                    </div>
+                  )}
+                  {wcAwards.topAssist && (
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs">
+                      <p className="flex items-center gap-1 text-[10px] font-semibold text-sky-400">
+                        <Sparkles className="h-3 w-3" />
+                        <span>Raja Assist</span>
+                      </p>
+                      <p className="mt-0.5 truncate font-semibold text-white">{wcAwards.topAssist.playerName}</p>
+                      <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {wcAwards.topAssist.teamFlag} {wcAwards.topAssist.teamId} · {wcAwards.topAssist.assists} Assist
+                      </p>
+                    </div>
+                  )}
+                  {wcAwards.bestPlayer && (
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs">
+                      <p className="flex items-center gap-1 text-[10px] font-semibold text-emerald-400">
+                        <Star className="h-3 w-3" />
+                        <span>Bola Emas</span>
+                      </p>
+                      <p className="mt-0.5 truncate font-semibold text-white">{wcAwards.bestPlayer.playerName}</p>
+                      <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {wcAwards.bestPlayer.teamFlag} {wcAwards.bestPlayer.teamId} · {wcAwards.bestPlayer.avgRating.toFixed(2)}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -248,6 +292,7 @@ export function WorldCupTournamentView({
               { id: 'GROUPS', label: '12 Grup (A-L)' },
               { id: 'THIRDS', label: 'Peringkat 3 Terbaik' },
               { id: 'BRACKET', label: 'Fase Gugur (32 Besar)' },
+              { id: 'AWARDS', label: 'Penghargaan' },
               { id: 'SCHEDULE', label: `Jadwal Per Hari (${wcMatches.length})` },
             ].map((t) => (
               <button
@@ -513,6 +558,16 @@ export function WorldCupTournamentView({
             );
           })}
         </div>
+      )}
+
+      {tab === 'AWARDS' && (
+        <AwardsLeaderboardSection
+          state={state}
+          defaultScope="WORLD_CUP"
+          allowScopeSwitch
+          title="Rekap Penghargaan Piala Dunia FIFA 2026"
+          subtitle="Klasemen Sepatu Emas, Raja Assist, dan Bola Emas putaran final (atau bandingkan dengan kualifikasi)."
+        />
       )}
 
       {tab === 'SCHEDULE' && (

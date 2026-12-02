@@ -40,7 +40,7 @@
     },
     "TournamentStateDoc": {
       "title": "TournamentStateDoc",
-      "description": "Core FIFA World Cup 2026 tournament simulation state for an authenticated user (teams, confederations, draws, World Cup groups, and player stat deltas).",
+      "description": "Core FIFA World Cup 2026 tournament simulation state for an authenticated user save slot.",
       "type": "object",
       "properties": {
         "ownerUid": {
@@ -48,6 +48,12 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slotName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable name of this tournament save slot."
         },
         "currentDay": {
           "type": "integer"
@@ -197,7 +203,7 @@
     },
     "NotificationCollectionDoc": {
       "title": "NotificationCollectionDoc",
-      "description": "Recent tournament notifications (up to 60 items) for the user.",
+      "description": "Recent tournament notifications (up to 60 items) for a user save slot.",
       "type": "object",
       "properties": {
         "ownerUid": {
@@ -215,6 +221,126 @@
         }
       },
       "required": ["ownerUid", "items", "updatedAt"]
+    },
+    "HallOfFameEntry": {
+      "title": "HallOfFameEntry",
+      "description": "Archived completed World Cup 2026 edition summary including champion podium and individual tournament awards.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slotId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slotName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "editionKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "championTeamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "championName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "championFlag": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "runnerUpTeamId": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "runnerUpName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "runnerUpFlag": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "thirdPlaceTeamId": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "thirdPlaceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "thirdPlaceFlag": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "goldenBoot": {
+          "type": "object"
+        },
+        "topAssist": {
+          "type": "object"
+        },
+        "bestPlayer": {
+          "type": "object"
+        },
+        "totalMatchesPlayed": {
+          "type": "integer"
+        },
+        "completedDay": {
+          "type": "integer"
+        },
+        "completedDateLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "id",
+        "slotId",
+        "slotName",
+        "editionKey",
+        "championTeamId",
+        "championName",
+        "championFlag",
+        "runnerUpTeamId",
+        "runnerUpName",
+        "runnerUpFlag",
+        "thirdPlaceTeamId",
+        "thirdPlaceName",
+        "thirdPlaceFlag",
+        "goldenBoot",
+        "topAssist",
+        "bestPlayer",
+        "totalMatchesPlayed",
+        "completedDay",
+        "completedDateLabel",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -224,19 +350,35 @@
     },
     "/users/{userId}/tournaments/{tournamentId}": {
       "schema": { "$ref": "#/entities/TournamentStateDoc" },
-      "description": "Core tournament simulation state document per user."
+      "description": "Core tournament simulation state document per user save slot."
+    },
+    "/users/{userId}/tournaments/{tournamentId}/matchChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MatchChunk" },
+      "description": "Slot-scoped chunked fixture and match result archives."
+    },
+    "/users/{userId}/tournaments/{tournamentId}/rankingChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/RankingChunk" },
+      "description": "Slot-scoped chunked weekly FIFA ranking snapshot history."
+    },
+    "/users/{userId}/tournaments/{tournamentId}/notifications/{notifDocId}": {
+      "schema": { "$ref": "#/entities/NotificationCollectionDoc" },
+      "description": "Slot-scoped simulation notifications."
     },
     "/users/{userId}/matchChunks/{chunkId}": {
       "schema": { "$ref": "#/entities/MatchChunk" },
-      "description": "Chunked fixture and match result archives per user."
+      "description": "Legacy main-slot chunked fixture and match result archives."
     },
     "/users/{userId}/rankingChunks/{chunkId}": {
       "schema": { "$ref": "#/entities/RankingChunk" },
-      "description": "Chunked weekly FIFA ranking snapshot history per user."
+      "description": "Legacy main-slot chunked weekly FIFA ranking snapshot history."
     },
     "/users/{userId}/notifications/{notifDocId}": {
       "schema": { "$ref": "#/entities/NotificationCollectionDoc" },
-      "description": "Recent simulation notifications per user."
+      "description": "Legacy main-slot recent simulation notifications."
+    },
+    "/users/{userId}/hallOfFame/{entryId}": {
+      "schema": { "$ref": "#/entities/HallOfFameEntry" },
+      "description": "Cross-edition Hall of Fame archive of completed tournaments and award winners per user."
     }
   }
 }

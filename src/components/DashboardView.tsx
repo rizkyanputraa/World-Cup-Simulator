@@ -22,6 +22,7 @@ interface DashboardViewProps {
   onSimulateSingleMatch: (matchId: string) => void;
   onAdvanceDay: () => void;
   onFastForwardToDraw: () => void;
+  onFastForwardToFinal?: () => void;
   onOpenDraw: () => void;
   onOpenCalendar: () => void;
   onOpenQualification: () => void;
@@ -48,6 +49,7 @@ export function DashboardView({
   onSimulateSingleMatch,
   onAdvanceDay,
   onFastForwardToDraw,
+  onFastForwardToFinal,
   onOpenDraw,
   onOpenCalendar,
   onOpenQualification,
@@ -275,6 +277,19 @@ export function DashboardView({
                   <span>Simulasikan ke Pengundian 48 Tim</span>
                 </button>
               )}
+
+              {(state.phase === 'WC_GROUP_STAGE' || state.phase === 'WC_KNOCKOUT') &&
+                onFastForwardToFinal && (
+                  <button
+                    type="button"
+                    onClick={onFastForwardToFinal}
+                    disabled={busy}
+                    className="inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-slate-900/90 px-4 py-3 text-xs font-medium text-amber-200 transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <FastForward className="h-3.5 w-3.5" />
+                    <span>Simulasikan ke Juara Dunia</span>
+                  </button>
+                )}
 
               {!confirmReset ? (
                 <button

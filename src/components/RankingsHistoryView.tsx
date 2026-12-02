@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Award, ChevronLeft, ChevronRight, MapPin, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MapPin, Search } from 'lucide-react';
 import { formatIndonesianDate } from '../engine/calendar';
 import { getMatchVenueDisplay, resolveMatchVenue } from '../engine/qualificationRules';
-import { Confederation, Match, MatchStage, Player, RankingSnapshot, Team, TournamentState } from '../engine/types';
+import { Confederation, Match, MatchStage, RankingSnapshot, TournamentState } from '../engine/types';
 import { queryInMemoryHistory, type StoredMatchRow, type TeamSnapshotRow } from '../lib/tournamentPersistence';
+import { AwardsLeaderboardSection } from './AwardsLeaderboardSection';
 import { ConfederationEmblem, getConfColor } from './VisualPrimitives';
 
 interface RankingsHistoryViewProps {
   state: TournamentState;
   authToken: string | null;
+  activeSlotId?: string;
   firestoreSnapshots?: RankingSnapshot[];
   onSelectMatch: (match: Match) => void;
 }
@@ -16,6 +18,7 @@ interface RankingsHistoryViewProps {
 export function RankingsHistoryView({
   state,
   authToken,
+  activeSlotId = 'main',
   firestoreSnapshots,
   onSelectMatch,
 }: RankingsHistoryViewProps) {
@@ -61,26 +64,6 @@ export function RankingsHistoryView({
       .sort((a, b) => b.avgPoints - a.avgPoints);
   }, [state.teams]);
 
-  const topPlayers = useMemo(() => {
-    const all: Array<Player & { team: Team; avgRating: number }> = [];
-    Object.values(state.players).forEach((squad) => {
-      squad.forEach((p) => {
-        if (p.matchesPlayed > 0) {
-          all.push({
-            ...p,
-            team: state.teams[p.teamId],
-            avgRating: Math.round((p.totalRatingPoints / p.matchesPlayed) * 100) / 100,
-          });
-        }
-      });
-    });
-    return all.sort((a, b) => {
-      if (b.goals !== a.goals) return b.goals - a.goals;
-      if (b.assists !== a.assists) return b.assists - a.assists;
-      return b.avgRating - a.avgRating;
-    });
-  }, [state.players, state.teams]);
-
   useEffect(() => {
     if (!selectedTeamId) return;
     if (firestoreSnapshots !== undefined) {
@@ -95,16 +78,19 @@ export function RankingsHistoryView({
       return;
     }
     if (!authToken) return;
-    fetch(`/api/history?teamId=${encodeURIComponent(selectedTeamId)}&limit=40`, {
-      headers: { Authorization: `Bearer ${authToken}` },
-    })
+    fetch(
+      `/api/history?slotId=${encodeURIComponent(activeSlotId)}&teamId=${encodeURIComponent(selectedTeamId)}&limit=40`,
+      {
+        headers: { Authorization: `Bearer ${authToken}` },
+      }
+    )
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('Unauthorized'))))
       .then((data) => {
         setTeamSnapshots(data.teamSnapshots ?? []);
         setTeamHistory(data.matches ?? []);
       })
       .catch(() => {});
-  }, [selectedTeamId, authToken, firestoreSnapshots, state.matches, state.currentDay, state.dayMatchesCompleted]);
+  }, [selectedTeamId, authToken, activeSlotId, firestoreSnapshots, state.matches, state.currentDay, state.dayMatchesCompleted]);
 
   useEffect(() => {
     if (subTab !== 'DATABASE') return;
@@ -119,13 +105,16 @@ export function RankingsHistoryView({
       return;
     }
     if (!authToken) return;
-    fetch(`/api/history?confederation=${encodeURIComponent(dbConfFilter)}&limit=300`, {
-      headers: { Authorization: `Bearer ${authToken}` },
-    })
+    fetch(
+      `/api/history?slotId=${encodeURIComponent(activeSlotId)}&confederation=${encodeURIComponent(dbConfFilter)}&limit=300`,
+      {
+        headers: { Authorization: `Bearer ${authToken}` },
+      }
+    )
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('Unauthorized'))))
       .then((data) => setDbMatches(data.matches ?? []))
       .catch(() => {});
-  }, [subTab, dbConfFilter, authToken, firestoreSnapshots, state.matches, state.currentDay, state.dayMatchesCompleted]);
+  }, [subTab, dbConfFilter, authToken, activeSlotId, firestoreSnapshots, state.matches, state.currentDay, state.dayMatchesCompleted]);
 
   const dbMatchDays = useMemo(() => {
     return Array.from(new Set(dbMatches.map((m) => m.sim_day))).sort((a, b) => b - a);
@@ -184,7 +173,7 @@ export function RankingsHistoryView({
         <div className="flex max-w-full flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
           {[
             { id: 'RANKINGS', label: 'Peringkat FIFA' },
-            { id: 'PLAYERS', label: 'Performa Pemain' },
+            { id: 'PLAYERS', label: 'Penghargaan & Pemain' },
             { id: 'DATABASE', label: 'Basis Data Laga' },
           ].map((t) => (
             <button
@@ -497,111 +486,13 @@ export function RankingsHistoryView({
       )}
 
       {subTab === 'PLAYERS' && (
-        <div className="space-y-6">
-          {/* Top 3 Player Visual Podium Cards */}
-          {topPlayers.length >= 3 && (
-            <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              {topPlayers.slice(0, 3).map((p, idx) => (
-                <div
-                  key={p.id}
-                  className={`rounded-xl border p-5 ${
-                    idx === 0
-                      ? 'border-amber-300 bg-slate-950 text-white'
-                      : 'border-slate-200 bg-white text-slate-900'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span
-                      className={`font-mono text-xs font-bold ${
-                        idx === 0 ? 'text-amber-400' : 'text-emerald-700'
-                      }`}
-                    >
-                      Peringkat #{idx + 1} · {p.position}
-                    </span>
-                    <Award className={`h-4 w-4 ${idx === 0 ? 'text-amber-400' : 'text-slate-400'}`} />
-                  </div>
-                  <p className="mt-2 font-display text-lg font-bold">{p.name}</p>
-                  <p className={`text-xs ${idx === 0 ? 'text-slate-300' : 'text-slate-500'}`}>
-                    {p.team?.flag} {p.team?.name} · {p.matchesPlayed} Laga · €{p.marketValueEurM}M
-                  </p>
-                  <div className="mt-4 grid grid-cols-3 gap-2 border-t border-slate-200/20 pt-3 font-mono text-xs tabular-nums">
-                    <div>
-                      <p className={idx === 0 ? 'text-slate-400' : 'text-slate-500'}>Gol</p>
-                      <p className="text-base font-bold text-emerald-500">{p.goals}</p>
-                    </div>
-                    <div>
-                      <p className={idx === 0 ? 'text-slate-400' : 'text-slate-500'}>Assist</p>
-                      <p className="text-base font-bold">{p.assists}</p>
-                    </div>
-                    <div>
-                      <p className={idx === 0 ? 'text-slate-400' : 'text-slate-500'}>Rating</p>
-                      <p className="text-base font-bold">{p.avgRating.toFixed(2)}</p>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </section>
-          )}
-
-          <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-            <div className="border-b border-slate-200 px-6 py-4">
-              <h3 className="font-display text-base font-bold text-slate-900">
-                Papan Peringkat Statistik Performa Pemain
-              </h3>
-              <p className="text-xs text-slate-500">
-                Akumulasi gol, assist, nilai pasar pemain resmi, penghargaan Pemain Terbaik (MOTM), dan rata-rata rating.
-              </p>
-            </div>
-            {topPlayers.length === 0 ? (
-              <div className="px-6 py-12 text-center text-xs text-slate-500">
-                Belum ada statistik pemain tercatat. Jalankan pertandingan terlebih dahulu di Dashboard Utama.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                    <tr>
-                      <th className="px-4 py-2.5 font-medium">#</th>
-                      <th className="px-4 py-2.5 font-medium">Pemain</th>
-                      <th className="px-4 py-2.5 font-medium">Negara</th>
-                      <th className="px-3 py-2.5 font-medium">Pos</th>
-                      <th className="px-3 py-2.5 text-right font-medium">Nilai Pasar</th>
-                      <th className="px-3 py-2.5 text-right font-medium">Laga</th>
-                      <th className="px-3 py-2.5 text-right font-medium">Gol</th>
-                      <th className="px-3 py-2.5 text-right font-medium">Assist</th>
-                      <th className="px-3 py-2.5 text-right font-medium">MOTM</th>
-                      <th className="px-4 py-2.5 text-right font-medium">Rata-rata Rating</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {topPlayers.slice(0, 60).map((p, idx) => (
-                      <tr key={p.id}>
-                        <td className="px-4 py-2.5 font-mono text-slate-500 tabular-nums">{idx + 1}</td>
-                        <td className="px-4 py-2.5 font-semibold text-slate-900">{p.name}</td>
-                        <td className="px-4 py-2.5 text-slate-700">
-                          {p.team?.flag} {p.team?.name}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-slate-500">{p.position}</td>
-                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                          €{p.marketValueEurM}M
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">{p.matchesPlayed}</td>
-                        <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums text-emerald-700">
-                          {p.goals}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">{p.assists}</td>
-                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">{p.motmCount}</td>
-                        <td className="px-4 py-2.5 text-right font-mono font-bold tabular-nums text-slate-900">
-                          {p.avgRating.toFixed(2)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-        </div>
+        <AwardsLeaderboardSection
+          state={state}
+          defaultScope="ALL"
+          allowScopeSwitch
+          title="Rekap Penghargaan & Statistik Pemain"
+          subtitle="Bandingkan Sepatu Emas, Raja Assist, Bola Emas, dan kedisiplinan di semua fase, khusus kualifikasi, atau putaran final Piala Dunia."
+        />
       )}
 
       {subTab === 'DATABASE' && (

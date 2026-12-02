@@ -36,6 +36,14 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(userId));
     }
 
+    function tournamentDocExists(userId, tournamentId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/tournaments/$(tournamentId));
+    }
+
+    function tournamentDocExistsAfter(userId, tournamentId) {
+      return existsAfter(/databases/$(database)/documents/users/$(userId)/tournaments/$(tournamentId));
+    }
+
     // 3. Entity Validation Blueprints
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'name', 'email', 'createdAt', 'updatedAt'])
@@ -80,6 +88,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerUid',
+          'slotName',
           'currentDay',
           'hasStarted',
           'dayMatchesCompleted',
@@ -104,6 +113,7 @@ service cloud.firestore {
         && data.ownerUid is string
         && isValidId(data.ownerUid)
         && data.ownerUid == request.auth.uid
+        && (!('slotName' in data) || (data.slotName is string && data.slotName.size() >= 1 && data.slotName.size() <= 60))
         && data.currentDay is int
         && data.currentDay >= 1
         && data.currentDay <= 2000
@@ -189,6 +199,120 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAwardWinnerOrNull(val) {
+      return val == null || (
+        val is map
+        && val.keys().hasAll(['playerId', 'playerName', 'teamId', 'teamName', 'teamFlag', 'value', 'secondaryValue'])
+        && val.keys().hasOnly(['playerId', 'playerName', 'teamId', 'teamName', 'teamFlag', 'value', 'secondaryValue'])
+        && val.playerId is string
+        && val.playerId.size() >= 1
+        && val.playerId.size() <= 64
+        && val.playerName is string
+        && val.playerName.size() >= 1
+        && val.playerName.size() <= 100
+        && val.teamId is string
+        && val.teamId.size() >= 1
+        && val.teamId.size() <= 16
+        && val.teamName is string
+        && val.teamName.size() >= 1
+        && val.teamName.size() <= 80
+        && val.teamFlag is string
+        && val.teamFlag.size() <= 16
+        && val.value is number
+        && val.secondaryValue is number
+      );
+    }
+
+    function isValidHallOfFameDoc(data, entryId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'id',
+          'slotId',
+          'slotName',
+          'editionKey',
+          'championTeamId',
+          'championName',
+          'championFlag',
+          'runnerUpTeamId',
+          'runnerUpName',
+          'runnerUpFlag',
+          'thirdPlaceTeamId',
+          'thirdPlaceName',
+          'thirdPlaceFlag',
+          'goldenBoot',
+          'topAssist',
+          'bestPlayer',
+          'totalMatchesPlayed',
+          'completedDay',
+          'completedDateLabel',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'id',
+          'slotId',
+          'slotName',
+          'editionKey',
+          'championTeamId',
+          'championName',
+          'championFlag',
+          'runnerUpTeamId',
+          'runnerUpName',
+          'runnerUpFlag',
+          'thirdPlaceTeamId',
+          'thirdPlaceName',
+          'thirdPlaceFlag',
+          'goldenBoot',
+          'topAssist',
+          'bestPlayer',
+          'totalMatchesPlayed',
+          'completedDay',
+          'completedDateLabel',
+          'createdAt'
+        ])
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.id is string
+        && isValidId(data.id)
+        && data.id == entryId
+        && data.slotId is string
+        && isValidId(data.slotId)
+        && data.slotName is string
+        && data.slotName.size() >= 1
+        && data.slotName.size() <= 60
+        && data.editionKey is string
+        && data.editionKey.size() >= 1
+        && data.editionKey.size() <= 120
+        && data.championTeamId is string
+        && data.championTeamId.size() >= 1
+        && data.championTeamId.size() <= 16
+        && data.championName is string
+        && data.championName.size() >= 1
+        && data.championName.size() <= 80
+        && data.championFlag is string
+        && data.championFlag.size() <= 16
+        && (data.runnerUpTeamId == null || (data.runnerUpTeamId is string && data.runnerUpTeamId.size() <= 16))
+        && (data.runnerUpName == null || (data.runnerUpName is string && data.runnerUpName.size() <= 80))
+        && (data.runnerUpFlag == null || (data.runnerUpFlag is string && data.runnerUpFlag.size() <= 16))
+        && (data.thirdPlaceTeamId == null || (data.thirdPlaceTeamId is string && data.thirdPlaceTeamId.size() <= 16))
+        && (data.thirdPlaceName == null || (data.thirdPlaceName is string && data.thirdPlaceName.size() <= 80))
+        && (data.thirdPlaceFlag == null || (data.thirdPlaceFlag is string && data.thirdPlaceFlag.size() <= 16))
+        && isValidAwardWinnerOrNull(data.goldenBoot)
+        && isValidAwardWinnerOrNull(data.topAssist)
+        && isValidAwardWinnerOrNull(data.bestPlayer)
+        && data.totalMatchesPlayed is int
+        && data.totalMatchesPlayed >= 0
+        && data.totalMatchesPlayed <= 5000
+        && data.completedDay is int
+        && data.completedDay >= 1
+        && data.completedDay <= 2000
+        && data.completedDateLabel is string
+        && data.completedDateLabel.size() >= 1
+        && data.completedDateLabel.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
     // 4. Collection Rules
 
     // Private User Profiles (PII isolated to owner only; listing disallowed)
@@ -211,7 +335,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'updatedAt']);
       allow delete: if false;
 
-      // Core Tournament State
+      // Core Tournament Save Slots
       match /tournaments/{tournamentId} {
         allow get: if isVerifiedUser()
           && isValidId(userId)
@@ -226,6 +350,7 @@ service cloud.firestore {
           && isValidId(tournamentId)
           && isOwner(userId)
           && isValidTournamentDoc(incoming())
+          && ('slotName' in incoming())
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && userDocExists(userId);
@@ -238,31 +363,156 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && userDocExists(userId)
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'currentDay',
-            'hasStarted',
-            'dayMatchesCompleted',
-            'phase',
-            'teams',
-            'confederations',
-            'interPlayoff',
-            'pendingQualDraws',
-            'worldCupGroups',
-            'worldCupDraw',
-            'championTeamId',
-            'runnerUpTeamId',
-            'thirdPlaceTeamId',
-            'playerDeltas',
-            'matchChunkCount',
-            'rankingChunkCount',
-            'totalStoredMatches',
-            'totalRankingSnapshots',
-            'updatedAt'
-          ]);
-        allow delete: if false;
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['slotName', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'slotName',
+              'currentDay',
+              'hasStarted',
+              'dayMatchesCompleted',
+              'phase',
+              'teams',
+              'confederations',
+              'interPlayoff',
+              'pendingQualDraws',
+              'worldCupGroups',
+              'worldCupDraw',
+              'championTeamId',
+              'runnerUpTeamId',
+              'thirdPlaceTeamId',
+              'playerDeltas',
+              'matchChunkCount',
+              'rankingChunkCount',
+              'totalStoredMatches',
+              'totalRankingSnapshots',
+              'updatedAt'
+            ])
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(tournamentId)
+          && isOwner(userId)
+          && existing().ownerUid == request.auth.uid
+          && userDocExists(userId);
+
+        // Slot-scoped Chunked Match History & Fixtures
+        match /matchChunks/{chunkId} {
+          allow get: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && (resource == null || existing().ownerUid == request.auth.uid);
+          allow list: if isVerifiedUser()
+            && isOwner(userId)
+            && existing().ownerUid == request.auth.uid;
+          allow create: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && isValidMatchChunk(incoming())
+            && incoming().updatedAt == request.time
+            && tournamentDocExistsAfter(userId, tournamentId);
+          allow update: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && isValidMatchChunk(incoming())
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().chunkIndex == existing().chunkIndex
+            && incoming().updatedAt == request.time
+            && tournamentDocExists(userId, tournamentId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['matches', 'updatedAt']);
+          allow delete: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && existing().ownerUid == request.auth.uid
+            && userDocExists(userId);
+        }
+
+        // Slot-scoped Chunked Weekly FIFA Ranking Snapshots
+        match /rankingChunks/{chunkId} {
+          allow get: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && (resource == null || existing().ownerUid == request.auth.uid);
+          allow list: if isVerifiedUser()
+            && isOwner(userId)
+            && existing().ownerUid == request.auth.uid;
+          allow create: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && isValidRankingChunk(incoming())
+            && incoming().updatedAt == request.time
+            && tournamentDocExistsAfter(userId, tournamentId);
+          allow update: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && isValidRankingChunk(incoming())
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().chunkIndex == existing().chunkIndex
+            && incoming().updatedAt == request.time
+            && tournamentDocExists(userId, tournamentId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['snapshots', 'updatedAt']);
+          allow delete: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && existing().ownerUid == request.auth.uid
+            && userDocExists(userId);
+        }
+
+        // Slot-scoped Recent Notifications
+        match /notifications/{notifDocId} {
+          allow get: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(notifDocId)
+            && isOwner(userId)
+            && (resource == null || existing().ownerUid == request.auth.uid);
+          allow list: if isVerifiedUser()
+            && isOwner(userId)
+            && existing().ownerUid == request.auth.uid;
+          allow create: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(notifDocId)
+            && isOwner(userId)
+            && isValidNotificationDoc(incoming())
+            && incoming().updatedAt == request.time
+            && tournamentDocExistsAfter(userId, tournamentId);
+          allow update: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(notifDocId)
+            && isOwner(userId)
+            && isValidNotificationDoc(incoming())
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().updatedAt == request.time
+            && tournamentDocExists(userId, tournamentId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedAt']);
+          allow delete: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(tournamentId)
+            && isValidId(notifDocId)
+            && isOwner(userId)
+            && existing().ownerUid == request.auth.uid
+            && userDocExists(userId);
+        }
       }
 
-      // Chunked Match History & Fixtures
+      // Legacy Main Slot Chunked Match History & Fixtures
       match /matchChunks/{chunkId} {
         allow get: if isVerifiedUser()
           && isValidId(userId)
@@ -297,7 +547,7 @@ service cloud.firestore {
           && userDocExists(userId);
       }
 
-      // Chunked Weekly FIFA Ranking Snapshots
+      // Legacy Main Slot Chunked Weekly FIFA Ranking Snapshots
       match /rankingChunks/{chunkId} {
         allow get: if isVerifiedUser()
           && isValidId(userId)
@@ -332,7 +582,7 @@ service cloud.firestore {
           && userDocExists(userId);
       }
 
-      // Recent Notifications
+      // Legacy Main Slot Recent Notifications
       match /notifications/{notifDocId} {
         allow get: if isVerifiedUser()
           && isValidId(userId)
@@ -358,7 +608,38 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && userDocExists(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedAt']);
-        allow delete: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(notifDocId)
+          && isOwner(userId)
+          && existing().ownerUid == request.auth.uid
+          && userDocExists(userId);
+      }
+
+      // Cross-edition Hall of Fame Archive
+      match /hallOfFame/{entryId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && (resource == null || existing().ownerUid == request.auth.uid);
+        allow list: if isVerifiedUser()
+          && isOwner(userId)
+          && existing().ownerUid == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && isValidHallOfFameDoc(incoming(), entryId)
+          && incoming().createdAt == request.time
+          && userDocExists(userId);
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && existing().ownerUid == request.auth.uid
+          && userDocExists(userId);
       }
     }
   }

@@ -2,10 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialTournamentState } from '../engine/qualificationSystem.ts';
 import {
+  buildNewSlotId,
+  buildTournamentSlotSummary,
   diffChunks,
   extractPlayerDeltas,
   hydratePlayersWithDeltas,
+  isValidSlotId,
   queryInMemoryHistory,
+  sanitizeSlotName,
   stripUndefinedDeep,
 } from './tournamentPersistence.ts';
 
@@ -138,3 +142,46 @@ test('queryInMemoryHistory filters matches and team snapshots accurately', () =>
   assert.equal(res.teamSnapshots.length, 2);
   assert.equal(res.teamSnapshots[1].fifa_points, 1135.5);
 });
+
+test('slot persistence helpers sanitize names, build valid unique slot IDs, and summarize slots', () => {
+  assert.equal(sanitizeSlotName('  Skenario   Indonesia  2026  '), 'Skenario Indonesia 2026');
+  const id1 = buildNewSlotId(['main'], 'Skenario Indonesia!!');
+  assert.equal(id1, 'slot_skenario_indonesia');
+  assert.equal(isValidSlotId(id1), true);
+
+  const id2 = buildNewSlotId(['main', id1], 'Skenario Indonesia');
+  assert.equal(id2, 'slot_skenario_indonesia_2');
+  assert.equal(isValidSlotId(id2), true);
+  assert.equal(isValidSlotId('bad slot/id'), false);
+
+  const { state } = createInitialTournamentState();
+  state.teams.IDN.qualifiedForWorldCup = true;
+  state.teams.ARG.qualifiedForWorldCup = true;
+  state.championTeamId = 'IDN';
+  state.phase = 'COMPLETED';
+  const summary = buildTournamentSlotSummary({
+    slotId: id1,
+    slotName: 'Skenario Indonesia',
+    state,
+  });
+  assert.equal(summary.slotId, id1);
+  assert.equal(summary.slotName, 'Skenario Indonesia');
+  assert.equal(summary.championTeamId, 'IDN');
+  assert.equal(summary.qualifiedCount, 2);
+});
+
+test('diffChunks handles sequential rapid match transitions cleanly for create-then-update ordering', () => {
+  const mkMatch = (idx: number, played = false) => ({ id: `m_${idx}`, played });
+  const initial: Array<{ id: string; played: boolean }> = [];
+  const step1 = Array.from({ length: 10 }, (_, i) => mkMatch(i, i === 0));
+  const diff1 = diffChunks(initial, step1, 8, 0);
+  assert.equal(diff1.chunks.length, 2);
+  assert.deepEqual(diff1.dirtyIndices, [0, 1]);
+
+  const step2 = step1.map((m, i) => (i === 1 ? { ...m, played: true } : m));
+  const diff2 = diffChunks(step1, step2, 8, diff1.chunks.length);
+  assert.equal(diff2.chunks.length, 2);
+  assert.deepEqual(diff2.dirtyIndices, [0]);
+  assert.deepEqual(diff2.deletedIndices, []);
+});
+

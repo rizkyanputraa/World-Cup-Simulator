@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromCache,
@@ -11,21 +12,32 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
   type DocumentSnapshot,
   type FieldValue,
+  type Timestamp,
 } from 'firebase/firestore';
+import type { HallOfFameEntry } from '../engine/awards';
 import { createInitialTournamentState } from '../engine/qualificationSystem';
 import type { Match, NotificationItem, RankingSnapshot, TournamentState } from '../engine/types';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  buildNewSlotId,
+  buildTournamentSlotSummary,
+  DEFAULT_SLOT_ID,
+  DEFAULT_SLOT_NAME,
   diffChunks,
   extractPlayerDeltas,
   hydratePlayersWithDeltas,
+  isValidSlotId,
   MATCH_CHUNK_SIZE,
   MAX_NOTIFICATIONS,
+  MAX_TOURNAMENT_SLOTS,
   RANKING_CHUNK_SIZE,
+  sanitizeSlotName,
   stripUndefinedDeep,
   type PlayerStatDelta,
+  type TournamentSlotSummary,
 } from './tournamentPersistence';
 
 export interface FirestoreUserIdentity {
@@ -36,6 +48,8 @@ export interface FirestoreUserIdentity {
 
 export interface FirestoreTournamentSession {
   uid: string;
+  slotId: string;
+  slotName: string;
   state: TournamentState;
   notifications: NotificationItem[];
   snapshots: RankingSnapshot[];
@@ -49,6 +63,7 @@ export interface FirestoreTournamentSession {
 
 interface StoredTournamentDoc {
   ownerUid: string;
+  slotName?: string;
   currentDay: number;
   hasStarted: boolean;
   dayMatchesCompleted: boolean;
@@ -67,20 +82,99 @@ interface StoredTournamentDoc {
   rankingChunkCount: number;
   totalStoredMatches: number;
   totalRankingSnapshots: number;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
 }
 
 const rankingLoadInFlight = new Map<string, Promise<RankingSnapshot[]>>();
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        globalThis.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        globalThis.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function getSlotPaths(uid: string, slotId: string) {
+  const safeSlotId = isValidSlotId(slotId) ? slotId : DEFAULT_SLOT_ID;
+  const usesLegacyRoot = safeSlotId === DEFAULT_SLOT_ID;
+  const tournamentPath = `users/${uid}/tournaments/${safeSlotId}`;
+  const tournamentRef = doc(db, 'users', uid, 'tournaments', safeSlotId);
+
+  const matchChunksPath = usesLegacyRoot
+    ? `users/${uid}/matchChunks`
+    : `users/${uid}/tournaments/${safeSlotId}/matchChunks`;
+  const matchChunksCol = usesLegacyRoot
+    ? collection(db, 'users', uid, 'matchChunks')
+    : collection(db, 'users', uid, 'tournaments', safeSlotId, 'matchChunks');
+  const matchChunkDoc = (chunkId: string): DocumentReference =>
+    usesLegacyRoot
+      ? doc(db, 'users', uid, 'matchChunks', chunkId)
+      : doc(db, 'users', uid, 'tournaments', safeSlotId, 'matchChunks', chunkId);
+
+  const rankingChunksPath = usesLegacyRoot
+    ? `users/${uid}/rankingChunks`
+    : `users/${uid}/tournaments/${safeSlotId}/rankingChunks`;
+  const rankingChunksCol = usesLegacyRoot
+    ? collection(db, 'users', uid, 'rankingChunks')
+    : collection(db, 'users', uid, 'tournaments', safeSlotId, 'rankingChunks');
+  const rankingChunkDoc = (chunkId: string): DocumentReference =>
+    usesLegacyRoot
+      ? doc(db, 'users', uid, 'rankingChunks', chunkId)
+      : doc(db, 'users', uid, 'tournaments', safeSlotId, 'rankingChunks', chunkId);
+
+  const notifPath = usesLegacyRoot
+    ? `users/${uid}/notifications/recent`
+    : `users/${uid}/tournaments/${safeSlotId}/notifications/recent`;
+  const notifRef = usesLegacyRoot
+    ? doc(db, 'users', uid, 'notifications', 'recent')
+    : doc(db, 'users', uid, 'tournaments', safeSlotId, 'notifications', 'recent');
+
+  return {
+    slotId: safeSlotId,
+    tournamentPath,
+    tournamentRef,
+    matchChunksPath,
+    matchChunksCol,
+    matchChunkDoc,
+    rankingChunksPath,
+    rankingChunksCol,
+    rankingChunkDoc,
+    notifPath,
+    notifRef,
+  };
+}
+
+function timestampToIso(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object' && 'toDate' in value && typeof (value as Timestamp).toDate === 'function') {
+    return (value as Timestamp).toDate().toISOString();
+  }
+  return new Date().toISOString();
+}
 
 function buildTournamentUpdateFields(
   state: TournamentState,
   matchChunkCount: number,
   rankingChunkCount: number,
-  totalRankingSnapshots: number
+  totalRankingSnapshots: number,
+  slotName?: string
 ): Record<string, unknown> {
   const totalStoredMatches = state.matches.filter((m) => m.played).length;
   const playerDeltas = extractPlayerDeltas(state.players);
 
-  return stripUndefinedDeep({
+  const payload: Record<string, unknown> = {
     currentDay: state.currentDay,
     hasStarted: state.hasStarted,
     dayMatchesCompleted: state.dayMatchesCompleted,
@@ -99,7 +193,13 @@ function buildTournamentUpdateFields(
     rankingChunkCount,
     totalStoredMatches,
     totalRankingSnapshots,
-  });
+  };
+
+  if (slotName) {
+    payload.slotName = sanitizeSlotName(slotName) || DEFAULT_SLOT_NAME;
+  }
+
+  return stripUndefinedDeep(payload);
 }
 
 async function syncUserProfileDoc(
@@ -114,7 +214,11 @@ async function syncUserProfileDoc(
   let snap = existingSnap;
   if (!snap) {
     try {
-      snap = await getDoc(userRef);
+      snap = await withTimeout(
+        getDoc(userRef),
+        12000,
+        'Koneksi Firestore melampaui batas waktu saat memeriksa profil pengguna.'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.GET, userPath);
     }
@@ -122,13 +226,17 @@ async function syncUserProfileDoc(
 
   if (!snap.exists()) {
     try {
-      await setDoc(userRef, {
-        uid: user.uid,
-        name: cleanName,
-        email: cleanEmail,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withTimeout(
+        setDoc(userRef, {
+          uid: user.uid,
+          name: cleanName,
+          email: cleanEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        12000,
+        'Koneksi Firestore melampaui batas waktu saat membuat profil pengguna.'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, userPath);
     }
@@ -138,11 +246,15 @@ async function syncUserProfileDoc(
   const existing = snap.data() as { name?: string; email?: string };
   if (existing.name !== cleanName || existing.email !== cleanEmail) {
     try {
-      await updateDoc(userRef, {
-        name: cleanName,
-        email: cleanEmail,
-        updatedAt: serverTimestamp(),
-      });
+      await withTimeout(
+        updateDoc(userRef, {
+          name: cleanName,
+          email: cleanEmail,
+          updatedAt: serverTimestamp(),
+        }),
+        12000,
+        'Koneksi Firestore melampaui batas waktu saat memperbarui profil pengguna.'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, userPath);
     }
@@ -151,6 +263,7 @@ async function syncUserProfileDoc(
 
 function hydrateSessionFromDocs(params: {
   uid: string;
+  slotId: string;
   mainData: StoredTournamentDoc;
   matches: Match[];
   matchChunkCount: number;
@@ -158,7 +271,7 @@ function hydrateSessionFromDocs(params: {
   hasNotificationDoc: boolean;
   fromCache: boolean;
 }): FirestoreTournamentSession | null {
-  const { uid, mainData, matches, matchChunkCount, notifications, hasNotificationDoc, fromCache } = params;
+  const { uid, slotId, mainData, matches, matchChunkCount, notifications, hasNotificationDoc, fromCache } = params;
 
   if (
     !Array.isArray(mainData.pendingQualDraws) ||
@@ -185,8 +298,14 @@ function hydrateSessionFromDocs(params: {
     thirdPlaceTeamId: mainData.thirdPlaceTeamId ?? null,
   };
 
+  const resolvedName =
+    sanitizeSlotName(mainData.slotName ?? '') ||
+    (slotId === DEFAULT_SLOT_ID ? DEFAULT_SLOT_NAME : slotId);
+
   return {
     uid,
+    slotId,
+    slotName: resolvedName,
     state,
     notifications,
     snapshots: [],
@@ -202,19 +321,59 @@ function hydrateSessionFromDocs(params: {
   };
 }
 
+export async function listFirestoreSlots(uid: string): Promise<TournamentSlotSummary[]> {
+  const slotsPath = `users/${uid}/tournaments`;
+  const q = query(collection(db, 'users', uid, 'tournaments'), where('ownerUid', '==', uid));
+  const snap = await withTimeout(
+    getDocs(q).catch((err) => handleFirestoreError(err, OperationType.LIST, slotsPath)),
+    15000,
+    'Koneksi Firestore melampaui batas waktu saat memuat daftar slot.'
+  );
+
+  const summaries: TournamentSlotSummary[] = snap.docs.map((docSnap) => {
+    const data = docSnap.data() as StoredTournamentDoc;
+    const teams = data.teams ?? {};
+    const qualifiedCount = Object.values(teams).filter((t) => t?.qualifiedForWorldCup).length;
+    const champ = data.championTeamId ? teams[data.championTeamId] : null;
+    const slotId = docSnap.id;
+    return {
+      slotId,
+      slotName:
+        sanitizeSlotName(data.slotName ?? '') ||
+        (slotId === DEFAULT_SLOT_ID ? DEFAULT_SLOT_NAME : slotId),
+      phase: data.phase,
+      currentDay: data.currentDay ?? 1,
+      hasStarted: Boolean(data.hasStarted),
+      qualifiedCount,
+      totalPlayedMatches: data.totalStoredMatches ?? 0,
+      championTeamId: data.championTeamId ?? null,
+      championName: champ?.name ?? null,
+      championFlag: champ?.flag ?? null,
+      createdAt: timestampToIso(data.createdAt),
+      updatedAt: timestampToIso(data.updatedAt),
+    };
+  });
+
+  return summaries.sort((a, b) => {
+    if (a.slotId === DEFAULT_SLOT_ID) return -1;
+    if (b.slotId === DEFAULT_SLOT_ID) return 1;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+}
+
 export async function ensureFirestoreSnapshotsLoaded(
   session: FirestoreTournamentSession
 ): Promise<FirestoreTournamentSession> {
   if (session.snapshotsLoaded) return session;
 
   const uid = session.uid;
-  const rankingChunksPath = `users/${uid}/rankingChunks`;
-  const rankingQuery = query(collection(db, 'users', uid, 'rankingChunks'), where('ownerUid', '==', uid));
+  const paths = getSlotPaths(uid, session.slotId);
+  const rankingQuery = query(paths.rankingChunksCol, where('ownerUid', '==', uid));
+  const cacheKey = `${uid}:${paths.slotId}`;
 
-  let promise = rankingLoadInFlight.get(uid);
+  let promise = rankingLoadInFlight.get(cacheKey);
   if (!promise) {
     promise = (async () => {
-      // Try IndexedDB cache first for instant load if available
       if (session.rankingChunkCount > 0) {
         try {
           const cached = await getDocsFromCache(rankingQuery);
@@ -229,17 +388,21 @@ export async function ensureFirestoreSnapshotsLoaded(
         }
       }
 
-      const snap = await getDocs(rankingQuery).catch((err) =>
-        handleFirestoreError(err, OperationType.LIST, rankingChunksPath)
+      const snap = await withTimeout(
+        getDocs(rankingQuery).catch((err) =>
+          handleFirestoreError(err, OperationType.LIST, paths.rankingChunksPath)
+        ),
+        12000,
+        'Koneksi Firestore melampaui batas waktu saat memuat histori peringkat.'
       );
       return snap.docs
         .map((d) => d.data() as { chunkIndex: number; snapshots: RankingSnapshot[] })
         .sort((a, b) => a.chunkIndex - b.chunkIndex)
         .flatMap((c) => c.snapshots ?? []);
     })().finally(() => {
-      rankingLoadInFlight.delete(uid);
+      rankingLoadInFlight.delete(cacheKey);
     });
-    rankingLoadInFlight.set(uid, promise);
+    rankingLoadInFlight.set(cacheKey, promise);
   }
 
   const snapshots = await promise;
@@ -256,27 +419,22 @@ export async function ensureFirestoreSnapshotsLoaded(
 
 export async function loadOrCreateFirestoreTournament(
   user: FirestoreUserIdentity,
-  options?: { forceServer?: boolean }
+  options?: { slotId?: string; slotName?: string; forceServer?: boolean }
 ): Promise<FirestoreTournamentSession> {
   const uid = user.uid;
+  const requestedSlotId = options?.slotId && isValidSlotId(options.slotId) ? options.slotId : DEFAULT_SLOT_ID;
+  const paths = getSlotPaths(uid, requestedSlotId);
   const userPath = `users/${uid}`;
-  const tournamentPath = `users/${uid}/tournaments/main`;
-  const matchChunksPath = `users/${uid}/matchChunks`;
-  const rankingChunksPath = `users/${uid}/rankingChunks`;
-  const notifPath = `users/${uid}/notifications/recent`;
-
   const userRef = doc(db, 'users', uid);
-  const tournamentRef = doc(db, 'users', uid, 'tournaments', 'main');
-  const matchQuery = query(collection(db, 'users', uid, 'matchChunks'), where('ownerUid', '==', uid));
-  const notifRef = doc(db, 'users', uid, 'notifications', 'recent');
+  const matchQuery = query(paths.matchChunksCol, where('ownerUid', '==', uid));
 
-  // 1. Instant local IndexedDB cache read (when available) so returning users render in ~20ms
+  // 1. Instant local IndexedDB cache read (when available)
   if (!options?.forceServer) {
     try {
       const [mainCacheSnap, matchCacheSnap, notifCacheSnap] = await Promise.all([
-        getDocFromCache(tournamentRef),
+        getDocFromCache(paths.tournamentRef),
         getDocsFromCache(matchQuery),
-        getDocFromCache(notifRef).catch(() => null),
+        getDocFromCache(paths.notifRef).catch(() => null),
       ]);
 
       if (mainCacheSnap.exists()) {
@@ -294,6 +452,7 @@ export async function loadOrCreateFirestoreTournament(
 
           const cachedSession = hydrateSessionFromDocs({
             uid,
+            slotId: paths.slotId,
             mainData,
             matches,
             matchChunkCount: sortedMatchChunks.length,
@@ -311,16 +470,19 @@ export async function loadOrCreateFirestoreTournament(
     }
   }
 
-  // 2. Single parallel network round-trip (omits heavy rankingChunks until needed)
-  const [userSnap, mainSnap, matchSnap, notifSnap] = await Promise.all([
-    getDoc(userRef).catch((err) => handleFirestoreError(err, OperationType.GET, userPath)),
-    getDoc(tournamentRef).catch((err) => handleFirestoreError(err, OperationType.GET, tournamentPath)),
-    getDocs(matchQuery).catch((err) => handleFirestoreError(err, OperationType.LIST, matchChunksPath)),
-    getDoc(notifRef).catch((err) => handleFirestoreError(err, OperationType.GET, notifPath)),
-  ]);
+  // 2. Single parallel network round-trip
+  const [userSnap, mainSnap, matchSnap, notifSnap] = await withTimeout(
+    Promise.all([
+      getDoc(userRef).catch((err) => handleFirestoreError(err, OperationType.GET, userPath)),
+      getDoc(paths.tournamentRef).catch((err) => handleFirestoreError(err, OperationType.GET, paths.tournamentPath)),
+      getDocs(matchQuery).catch((err) => handleFirestoreError(err, OperationType.LIST, paths.matchChunksPath)),
+      getDoc(paths.notifRef).catch((err) => handleFirestoreError(err, OperationType.GET, paths.notifPath)),
+    ]),
+    20000,
+    'Koneksi ke Cloud Firestore melampaui batas waktu. Periksa jaringan Anda lalu coba lagi.'
+  );
 
   if (mainSnap.exists()) {
-    // Sync user profile non-blocking when main doc already exists (user doc is guaranteed by rules)
     if (!userSnap.exists()) {
       await syncUserProfileDoc(user, userSnap);
     } else {
@@ -338,6 +500,7 @@ export async function loadOrCreateFirestoreTournament(
 
     const hydrated = hydrateSessionFromDocs({
       uid,
+      slotId: paths.slotId,
       mainData,
       matches,
       matchChunkCount: sortedMatchChunks.length,
@@ -350,9 +513,13 @@ export async function loadOrCreateFirestoreTournament(
     }
 
     // Legacy incompatible schema found -> fetch rankingChunks & reinitialize cleanly via update
-    const rankingSnap = await getDocs(
-      query(collection(db, 'users', uid, 'rankingChunks'), where('ownerUid', '==', uid))
-    ).catch((err) => handleFirestoreError(err, OperationType.LIST, rankingChunksPath));
+    const rankingSnap = await withTimeout(
+      getDocs(
+        query(paths.rankingChunksCol, where('ownerUid', '==', uid))
+      ).catch((err) => handleFirestoreError(err, OperationType.LIST, paths.rankingChunksPath)),
+      15000,
+      'Koneksi Firestore melampaui batas waktu saat migrasi data lama.'
+    );
     const sortedRankingChunks = rankingSnap.docs
       .map((d) => d.data() as { chunkIndex: number; snapshots: RankingSnapshot[] })
       .sort((a, b) => a.chunkIndex - b.chunkIndex);
@@ -365,21 +532,25 @@ export async function loadOrCreateFirestoreTournament(
       sortedRankingChunks.length
     );
     const batch = writeBatch(db);
+    const resolvedSlotName =
+      sanitizeSlotName(mainData.slotName ?? options?.slotName ?? '') ||
+      (paths.slotId === DEFAULT_SLOT_ID ? DEFAULT_SLOT_NAME : paths.slotId);
     const updatePayload = buildTournamentUpdateFields(
       state,
       0,
       rankingChunks.length,
-      initialSnapshots.length
+      initialSnapshots.length,
+      resolvedSlotName
     );
-    batch.update(tournamentRef, {
+    batch.update(paths.tournamentRef, {
       ...updatePayload,
       updatedAt: serverTimestamp() as FieldValue,
     });
     for (let i = 0; i < sortedMatchChunks.length; i++) {
-      batch.delete(doc(db, 'users', uid, 'matchChunks', `chunk_${i}`));
+      batch.delete(paths.matchChunkDoc(`chunk_${i}`));
     }
     for (let i = 0; i < rankingChunks.length; i++) {
-      const ref = doc(db, 'users', uid, 'rankingChunks', `chunk_${i}`);
+      const ref = paths.rankingChunkDoc(`chunk_${i}`);
       if (i < sortedRankingChunks.length) {
         batch.update(ref, {
           snapshots: stripUndefinedDeep(rankingChunks[i]),
@@ -395,22 +566,28 @@ export async function loadOrCreateFirestoreTournament(
       }
     }
     for (let i = rankingChunks.length; i < sortedRankingChunks.length; i++) {
-      batch.delete(doc(db, 'users', uid, 'rankingChunks', `chunk_${i}`));
+      batch.delete(paths.rankingChunkDoc(`chunk_${i}`));
     }
     if (notifSnap.exists()) {
-      batch.update(notifRef, { items: [], updatedAt: serverTimestamp() });
+      batch.update(paths.notifRef, { items: [], updatedAt: serverTimestamp() });
     } else {
-      batch.set(notifRef, { ownerUid: uid, items: [], updatedAt: serverTimestamp() });
+      batch.set(paths.notifRef, { ownerUid: uid, items: [], updatedAt: serverTimestamp() });
     }
 
     try {
-      await batch.commit();
+      await withTimeout(
+        batch.commit(),
+        15000,
+        'Koneksi Firestore melampaui batas waktu saat menginisialisasi ulang turnamen.'
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, tournamentPath);
+      handleFirestoreError(err, OperationType.WRITE, paths.tournamentPath);
     }
 
     return {
       uid,
+      slotId: paths.slotId,
+      slotName: resolvedSlotName,
       state,
       notifications: [],
       snapshots: initialSnapshots,
@@ -423,9 +600,12 @@ export async function loadOrCreateFirestoreTournament(
     };
   }
 
-  // First-time user initialization in Cloud Firestore (ensure user profile doc exists first)
+  // First-time initialization for this slot (ensure user profile doc exists first)
   await syncUserProfileDoc(user, userSnap);
 
+  const slotName =
+    sanitizeSlotName(options?.slotName ?? '') ||
+    (paths.slotId === DEFAULT_SLOT_ID ? DEFAULT_SLOT_NAME : paths.slotId);
   const { state, initialSnapshots } = createInitialTournamentState();
   const { chunks: rankingChunks } = diffChunks([], initialSnapshots, RANKING_CHUNK_SIZE, 0);
   const batch = writeBatch(db);
@@ -433,10 +613,11 @@ export async function loadOrCreateFirestoreTournament(
     state,
     0,
     rankingChunks.length,
-    initialSnapshots.length
+    initialSnapshots.length,
+    slotName
   );
 
-  batch.set(tournamentRef, {
+  batch.set(paths.tournamentRef, {
     ownerUid: uid,
     ...createPayload,
     createdAt: serverTimestamp(),
@@ -444,7 +625,7 @@ export async function loadOrCreateFirestoreTournament(
   });
 
   rankingChunks.forEach((chunk, idx) => {
-    batch.set(doc(db, 'users', uid, 'rankingChunks', `chunk_${idx}`), {
+    batch.set(paths.rankingChunkDoc(`chunk_${idx}`), {
       ownerUid: uid,
       chunkIndex: idx,
       snapshots: stripUndefinedDeep(chunk),
@@ -452,20 +633,26 @@ export async function loadOrCreateFirestoreTournament(
     });
   });
 
-  batch.set(notifRef, {
+  batch.set(paths.notifRef, {
     ownerUid: uid,
     items: [],
     updatedAt: serverTimestamp(),
   });
 
   try {
-    await batch.commit();
+    await withTimeout(
+      batch.commit(),
+      15000,
+      'Koneksi Firestore melampaui batas waktu saat membuat slot turnamen baru.'
+    );
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, tournamentPath);
+    handleFirestoreError(err, OperationType.CREATE, paths.tournamentPath);
   }
 
   return {
     uid,
+    slotId: paths.slotId,
+    slotName,
     state,
     notifications: [],
     snapshots: initialSnapshots,
@@ -478,6 +665,243 @@ export async function loadOrCreateFirestoreTournament(
   };
 }
 
+export async function createFirestoreSlot(
+  user: FirestoreUserIdentity,
+  rawName: string
+): Promise<{ session: FirestoreTournamentSession; slot: TournamentSlotSummary }> {
+  const cleanName = sanitizeSlotName(rawName);
+  if (cleanName.length < 1) {
+    throw new Error('Nama slot save wajib diisi (minimal 1 karakter).');
+  }
+
+  const existing = await listFirestoreSlots(user.uid);
+  if (existing.length >= MAX_TOURNAMENT_SLOTS) {
+    throw new Error(`Maksimal ${MAX_TOURNAMENT_SLOTS} slot save per akun.`);
+  }
+
+  const newSlotId = buildNewSlotId(
+    existing.map((s) => s.slotId),
+    cleanName
+  );
+
+  const session = await loadOrCreateFirestoreTournament(user, {
+    slotId: newSlotId,
+    slotName: cleanName,
+    forceServer: true,
+  });
+
+  const slot = buildTournamentSlotSummary({
+    slotId: session.slotId,
+    slotName: session.slotName,
+    state: session.state,
+  });
+
+  return { session, slot };
+}
+
+export async function renameFirestoreSlot(
+  uid: string,
+  slotId: string,
+  rawName: string
+): Promise<string> {
+  const cleanName = sanitizeSlotName(rawName);
+  if (cleanName.length < 1) {
+    throw new Error('Nama slot tidak boleh kosong.');
+  }
+  const paths = getSlotPaths(uid, slotId);
+  try {
+    await withTimeout(
+      updateDoc(paths.tournamentRef, {
+        slotName: cleanName,
+        updatedAt: serverTimestamp(),
+      }),
+      15000,
+      'Gagal mengubah nama slot karena koneksi ke Firestore melebihi batas waktu.'
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, paths.tournamentPath);
+  }
+  return cleanName;
+}
+
+export async function deleteFirestoreSlot(uid: string, slotId: string): Promise<void> {
+  const existing = await listFirestoreSlots(uid);
+  if (existing.length <= 1) {
+    throw new Error('Minimal harus tersisa 1 slot turnamen.');
+  }
+  if (!existing.some((s) => s.slotId === slotId)) {
+    return;
+  }
+
+  const paths = getSlotPaths(uid, slotId);
+  const [matchSnap, rankingSnap, notifSnap] = await withTimeout(
+    Promise.all([
+      getDocs(query(paths.matchChunksCol, where('ownerUid', '==', uid))).catch((err) =>
+        handleFirestoreError(err, OperationType.LIST, paths.matchChunksPath)
+      ),
+      getDocs(query(paths.rankingChunksCol, where('ownerUid', '==', uid))).catch((err) =>
+        handleFirestoreError(err, OperationType.LIST, paths.rankingChunksPath)
+      ),
+      getDoc(paths.notifRef).catch(() => null),
+    ]),
+    15000,
+    'Koneksi Firestore melampaui batas waktu saat membaca data slot yang akan dihapus.'
+  );
+
+  const refsToDelete: DocumentReference[] = [
+    ...matchSnap.docs.map((d) => d.ref),
+    ...rankingSnap.docs.map((d) => d.ref),
+  ];
+  if (notifSnap && notifSnap.exists()) {
+    refsToDelete.push(paths.notifRef);
+  }
+  refsToDelete.push(paths.tournamentRef);
+
+  const BATCH_LIMIT = 400;
+  for (let i = 0; i < refsToDelete.length; i += BATCH_LIMIT) {
+    const batch = writeBatch(db);
+    for (const ref of refsToDelete.slice(i, i + BATCH_LIMIT)) {
+      batch.delete(ref);
+    }
+    try {
+      await withTimeout(
+        batch.commit(),
+        15000,
+        'Koneksi Firestore melampaui batas waktu saat menghapus slot.'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, paths.tournamentPath);
+    }
+  }
+}
+
+export async function listFirestoreHallOfFame(uid: string): Promise<HallOfFameEntry[]> {
+  const hofPath = `users/${uid}/hallOfFame`;
+  const q = query(collection(db, 'users', uid, 'hallOfFame'), where('ownerUid', '==', uid));
+  const snap = await withTimeout(
+    getDocs(q).catch((err) => handleFirestoreError(err, OperationType.LIST, hofPath)),
+    15000,
+    'Koneksi Firestore melampaui batas waktu saat memuat Hall of Fame.'
+  );
+
+  const entries: HallOfFameEntry[] = snap.docs.map((docSnap) => {
+    const d = docSnap.data() as Record<string, unknown>;
+    return {
+      id: (d.id as string) || docSnap.id,
+      slotId: (d.slotId as string) || DEFAULT_SLOT_ID,
+      slotName: (d.slotName as string) || DEFAULT_SLOT_NAME,
+      editionKey: (d.editionKey as string) || docSnap.id,
+      championTeamId: d.championTeamId as string,
+      championName: d.championName as string,
+      championFlag: (d.championFlag as string) || '',
+      runnerUpTeamId: (d.runnerUpTeamId as string | null) ?? null,
+      runnerUpName: (d.runnerUpName as string | null) ?? null,
+      runnerUpFlag: (d.runnerUpFlag as string | null) ?? null,
+      thirdPlaceTeamId: (d.thirdPlaceTeamId as string | null) ?? null,
+      thirdPlaceName: (d.thirdPlaceName as string | null) ?? null,
+      thirdPlaceFlag: (d.thirdPlaceFlag as string | null) ?? null,
+      goldenBoot: (d.goldenBoot as HallOfFameEntry['goldenBoot']) ?? null,
+      topAssist: (d.topAssist as HallOfFameEntry['topAssist']) ?? null,
+      bestPlayer: (d.bestPlayer as HallOfFameEntry['bestPlayer']) ?? null,
+      totalMatchesPlayed: Number(d.totalMatchesPlayed ?? 0),
+      completedDay: Number(d.completedDay ?? 1),
+      completedDateLabel: (d.completedDateLabel as string) || '',
+      createdAt: timestampToIso(d.createdAt),
+    };
+  });
+
+  return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function recordFirestoreHallOfFameEntry(
+  uid: string,
+  entry: HallOfFameEntry
+): Promise<HallOfFameEntry> {
+  const safeId = entry.id.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120) || `hof_${Date.now()}`;
+  const hofPath = `users/${uid}/hallOfFame/${safeId}`;
+  const docRef = doc(db, 'users', uid, 'hallOfFame', safeId);
+
+  const existingSnap = await withTimeout(
+    getDoc(docRef).catch((err) => handleFirestoreError(err, OperationType.GET, hofPath)),
+    12000,
+    'Koneksi Firestore melampaui batas waktu saat memeriksa arsip Hall of Fame.'
+  );
+  if (existingSnap.exists()) {
+    const data = existingSnap.data() as Record<string, unknown>;
+    return {
+      ...entry,
+      id: safeId,
+      createdAt: timestampToIso(data.createdAt),
+    };
+  }
+
+  const trimAward = (w: HallOfFameEntry['goldenBoot']) =>
+    w
+      ? {
+          playerId: w.playerId.slice(0, 64),
+          playerName: w.playerName.slice(0, 100),
+          teamId: w.teamId.slice(0, 16),
+          teamName: w.teamName.slice(0, 80),
+          teamFlag: (w.teamFlag ?? '').slice(0, 16),
+          value: w.value,
+          secondaryValue: w.secondaryValue,
+        }
+      : null;
+
+  const payload = stripUndefinedDeep({
+    ownerUid: uid,
+    id: safeId,
+    slotId: entry.slotId.slice(0, 128),
+    slotName: sanitizeSlotName(entry.slotName) || DEFAULT_SLOT_NAME,
+    editionKey: entry.editionKey.slice(0, 120),
+    championTeamId: entry.championTeamId.slice(0, 16),
+    championName: entry.championName.slice(0, 80),
+    championFlag: (entry.championFlag ?? '').slice(0, 16),
+    runnerUpTeamId: entry.runnerUpTeamId ? entry.runnerUpTeamId.slice(0, 16) : null,
+    runnerUpName: entry.runnerUpName ? entry.runnerUpName.slice(0, 80) : null,
+    runnerUpFlag: entry.runnerUpFlag ? entry.runnerUpFlag.slice(0, 16) : null,
+    thirdPlaceTeamId: entry.thirdPlaceTeamId ? entry.thirdPlaceTeamId.slice(0, 16) : null,
+    thirdPlaceName: entry.thirdPlaceName ? entry.thirdPlaceName.slice(0, 80) : null,
+    thirdPlaceFlag: entry.thirdPlaceFlag ? entry.thirdPlaceFlag.slice(0, 16) : null,
+    goldenBoot: trimAward(entry.goldenBoot),
+    topAssist: trimAward(entry.topAssist),
+    bestPlayer: trimAward(entry.bestPlayer),
+    totalMatchesPlayed: entry.totalMatchesPlayed,
+    completedDay: entry.completedDay,
+    completedDateLabel: entry.completedDateLabel.slice(0, 64),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await withTimeout(
+      setDoc(docRef, payload),
+      15000,
+      'Gagal mengarsipkan Hall of Fame karena koneksi ke Firestore melebihi batas waktu.'
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, hofPath);
+  }
+
+  return {
+    ...entry,
+    id: safeId,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export async function deleteFirestoreHallOfFameEntry(uid: string, entryId: string): Promise<void> {
+  const hofPath = `users/${uid}/hallOfFame/${entryId}`;
+  try {
+    await withTimeout(
+      deleteDoc(doc(db, 'users', uid, 'hallOfFame', entryId)),
+      15000,
+      'Gagal menghapus arsip karena koneksi ke Firestore melebihi batas waktu.'
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, hofPath);
+  }
+}
+
 export async function saveFirestoreTournamentChanges(params: {
   session: FirestoreTournamentSession;
   nextState: TournamentState;
@@ -485,6 +909,8 @@ export async function saveFirestoreTournamentChanges(params: {
   prependedNotifications?: NotificationItem[];
   replaceAllSnapshots?: RankingSnapshot[];
   replaceAllNotifications?: NotificationItem[];
+  awaitServerAck?: boolean;
+  onCommitPromise?: (promise: Promise<void>) => void;
 }): Promise<FirestoreTournamentSession> {
   const needsRankingMerge =
     Boolean(params.addedSnapshots && params.addedSnapshots.length > 0) &&
@@ -497,7 +923,7 @@ export async function saveFirestoreTournamentChanges(params: {
 
   const { nextState } = params;
   const uid = session.uid;
-  const tournamentPath = `users/${uid}/tournaments/main`;
+  const paths = getSlotPaths(uid, session.slotId);
 
   const hasSnapshotChanges =
     Boolean(params.replaceAllSnapshots) ||
@@ -541,23 +967,22 @@ export async function saveFirestoreTournamentChanges(params: {
     : session.rankingChunkCount;
 
   const batch = writeBatch(db);
-  const tournamentRef = doc(db, 'users', uid, 'tournaments', 'main');
-  const notifRef = doc(db, 'users', uid, 'notifications', 'recent');
 
   const updateFields = buildTournamentUpdateFields(
     nextState,
     matchDiff.chunks.length,
     nextRankingChunkCount,
-    totalRankingSnapshots
+    totalRankingSnapshots,
+    session.slotName
   );
 
-  batch.update(tournamentRef, {
+  batch.update(paths.tournamentRef, {
     ...updateFields,
     updatedAt: serverTimestamp(),
   });
 
   for (const idx of matchDiff.dirtyIndices) {
-    const chunkRef = doc(db, 'users', uid, 'matchChunks', `chunk_${idx}`);
+    const chunkRef = paths.matchChunkDoc(`chunk_${idx}`);
     const cleanMatches = stripUndefinedDeep(matchDiff.chunks[idx]);
     if (idx < session.matchChunkCount) {
       batch.update(chunkRef, {
@@ -574,11 +999,11 @@ export async function saveFirestoreTournamentChanges(params: {
     }
   }
   for (const idx of matchDiff.deletedIndices) {
-    batch.delete(doc(db, 'users', uid, 'matchChunks', `chunk_${idx}`));
+    batch.delete(paths.matchChunkDoc(`chunk_${idx}`));
   }
 
   for (const idx of rankingDiff.dirtyIndices) {
-    const chunkRef = doc(db, 'users', uid, 'rankingChunks', `chunk_${idx}`);
+    const chunkRef = paths.rankingChunkDoc(`chunk_${idx}`);
     const cleanSnaps = stripUndefinedDeep(rankingDiff.chunks[idx]);
     if (idx < session.rankingChunkCount) {
       batch.update(chunkRef, {
@@ -595,7 +1020,7 @@ export async function saveFirestoreTournamentChanges(params: {
     }
   }
   for (const idx of rankingDiff.deletedIndices) {
-    batch.delete(doc(db, 'users', uid, 'rankingChunks', `chunk_${idx}`));
+    batch.delete(paths.rankingChunkDoc(`chunk_${idx}`));
   }
 
   const notificationsChanged =
@@ -606,12 +1031,12 @@ export async function saveFirestoreTournamentChanges(params: {
   if (notificationsChanged) {
     const cleanItems = stripUndefinedDeep(nextNotifications);
     if (session.hasNotificationDoc) {
-      batch.update(notifRef, {
+      batch.update(paths.notifRef, {
         items: cleanItems,
         updatedAt: serverTimestamp(),
       });
     } else {
-      batch.set(notifRef, {
+      batch.set(paths.notifRef, {
         ownerUid: uid,
         items: cleanItems,
         updatedAt: serverTimestamp(),
@@ -619,19 +1044,27 @@ export async function saveFirestoreTournamentChanges(params: {
     }
   }
 
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, tournamentPath);
+  const commitPromise = batch.commit().catch((err) => {
+    handleFirestoreError(err, OperationType.WRITE, paths.tournamentPath);
+  });
+
+  if (params.onCommitPromise) {
+    params.onCommitPromise(commitPromise);
+  }
+
+  if (params.awaitServerAck !== false) {
+    await commitPromise;
   }
 
   return {
     uid,
+    slotId: paths.slotId,
+    slotName: session.slotName,
     state: nextState,
     notifications: nextNotifications,
     snapshots: nextSnapshots,
     snapshotsLoaded: params.replaceAllSnapshots ? true : session.snapshotsLoaded,
-    fromCache: false,
+    fromCache: params.awaitServerAck === false ? session.fromCache : false,
     dbStats: {
       totalStoredMatches: nextState.matches.filter((m) => m.played).length,
       totalRankingSnapshots,
@@ -643,28 +1076,34 @@ export async function saveFirestoreTournamentChanges(params: {
 }
 
 export async function markFirestoreNotificationsRead(
-  session: FirestoreTournamentSession
+  session: FirestoreTournamentSession,
+  options?: { awaitServerAck?: boolean; onCommitPromise?: (promise: Promise<void>) => void }
 ): Promise<FirestoreTournamentSession> {
   const nextNotifications = session.notifications.map((n) => ({ ...n, read: true }));
-  const notifPath = `users/${session.uid}/notifications/recent`;
-  const notifRef = doc(db, 'users', session.uid, 'notifications', 'recent');
+  const paths = getSlotPaths(session.uid, session.slotId);
   const cleanItems = stripUndefinedDeep(nextNotifications);
 
-  try {
-    if (session.hasNotificationDoc) {
-      await updateDoc(notifRef, {
-        items: cleanItems,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(notifRef, {
-        ownerUid: session.uid,
-        items: cleanItems,
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, notifPath);
+  const writePromise = (
+    session.hasNotificationDoc
+      ? updateDoc(paths.notifRef, {
+          items: cleanItems,
+          updatedAt: serverTimestamp(),
+        })
+      : setDoc(paths.notifRef, {
+          ownerUid: session.uid,
+          items: cleanItems,
+          updatedAt: serverTimestamp(),
+        })
+  ).catch((err) => {
+    handleFirestoreError(err, OperationType.UPDATE, paths.notifPath);
+  });
+
+  if (options?.onCommitPromise) {
+    options.onCommitPromise(writePromise);
+  }
+
+  if (options?.awaitServerAck !== false) {
+    await writePromise;
   }
 
   return {
